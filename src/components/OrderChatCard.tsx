@@ -1,0 +1,346 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Boxes,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  CreditCard,
+  PackageOpen,
+  ShieldAlert,
+  Truck,
+  UserCheck,
+  XCircle,
+} from 'lucide-react';
+import {
+  ORDER_PIPELINE_STAGES,
+  OrderStepAction,
+  runOrderStepAction,
+  STAGE_LABEL_MAP,
+} from '../services/ordersApi';
+import { OrderRecord, OrderStage } from '../types/chat';
+
+interface OrderChatCardProps {
+  order: OrderRecord;
+  onOrderUpdated?: (order: OrderRecord) => void;
+}
+
+function formatBRL(value: number): string {
+  return value.toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+}
+
+function getStageIndex(stage: OrderStage): number {
+  const idx = ORDER_PIPELINE_STAGES.findIndex((s) => s.id === stage);
+  return idx >= 0 ? idx : 0;
+}
+
+export const OrderChatCard: React.FC<OrderChatCardProps> = ({
+  order,
+  onOrderUpdated,
+}) => {
+  const [busyAction, setBusyAction] = useState<OrderStepAction | null>(null);
+  const [error, setError] = useState('');
+
+  const currentIdx = getStageIndex(order.stage);
+  const isCanceled = order.stage === 'cancelado';
+  const isDelivered = order.stage === 'entregue';
+  const isAwaitingCustomerPayment =
+    order.stage === 'pagamento' &&
+    order.paymentReleased &&
+    order.paymentMethod !== 'dinheiro' &&
+    order.paymentStatus !== 'pago';
+  const isHumanInterventionNeeded =
+    order.requiresHumanIntervention &&
+    !order.humanInterventionResolved &&
+    !isCanceled;
+
+  const triggerStep = async (action: OrderStepAction) => {
+    setBusyAction(action);
+    setError('');
+    try {
+      const updated = await runOrderStepAction(order, action);
+      onOrderUpdated?.(updated);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Erro ao avançar etapa do pedido.'
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const paymentLabel =
+    order.paymentMethod === 'pix'
+      ? 'Pix'
+      : order.paymentMethod === 'credito'
+      ? 'Cartão de crédito'
+      : order.paymentMethod === 'dinheiro'
+      ? 'Dinheiro'
+      : 'A definir';
+
+  return (
+    <div className="mt-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3 text-xs">
+      {/* Header: Order code, stage, amount */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="font-mono font-bold text-slate-900 tabular-nums">
+              {order.orderCode}
+            </span>
+            <span className="text-slate-400" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className={`font-semibold ${
+                isCanceled
+                  ? 'text-red-700'
+                  : isHumanInterventionNeeded
+                  ? 'text-amber-700'
+                  : isDelivered
+                  ? 'text-emerald-700'
+                  : 'text-slate-800'
+              }`}
+            >
+              {STAGE_LABEL_MAP[order.stage]}
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-500 truncate">
+            {order.currentResponsible} ({order.currentSector})
+          </div>
+        </div>
+        <div className="font-mono font-bold text-slate-900 tabular-nums shrink-0">
+          {formatBRL(order.amount)}
+        </div>
+      </div>
+
+      {/* Compact 8-Stage Track scoped to THIS order */}
+      <div className="grid grid-cols-4 sm:grid-cols-8 gap-1">
+        {ORDER_PIPELINE_STAGES.map((stage, idx) => {
+          const isCurrent = order.stage === stage.id;
+          const isCompleted =
+            !isCanceled &&
+            (isDelivered ? true : idx < currentIdx) &&
+            !(
+              stage.id === 'pendencias' &&
+              !isCurrent &&
+              !order.timeline.some((e) => e.stage === 'pendencias')
+            );
+
+          let barClass = 'bg-slate-200';
+          let labelClass = 'text-slate-400';
+          if (isCanceled && isCurrent) {
+            barClass = 'bg-red-600';
+            labelClass = 'text-red-700 font-semibold';
+          } else if (isCurrent) {
+            barClass =
+              stage.id === 'pendencias'
+                ? 'bg-amber-500'
+                : stage.id === 'entregue'
+                ? 'bg-emerald-600'
+                : 'bg-slate-900';
+            labelClass =
+              stage.id === 'pendencias'
+                ? 'text-amber-800 font-semibold'
+                : stage.id === 'entregue'
+                ? 'text-emerald-800 font-semibold'
+                : 'text-slate-900 font-semibold';
+          } else if (isCompleted) {
+            barClass = 'bg-emerald-500';
+            labelClass = 'text-emerald-700 font-medium';
+          }
+
+          return (
+            <div key={stage.id} className="min-w-0">
+              <div className={`h-1.5 rounded-full ${barClass} mb-1`} />
+              <div
+                className={`text-[10px] leading-tight truncate flex items-center gap-0.5 ${labelClass}`}
+                title={`${stage.label} · ${stage.ownerLabel}`}
+              >
+                {isCompleted && !isCurrent && (
+                  <Check className="w-2.5 h-2.5 shrink-0" />
+                )}
+                <span className="truncate">{stage.shortLabel}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Meta summary */}
+      <div className="text-[11px] text-slate-600 pt-2 border-t border-slate-200/80 space-y-0.5">
+        <div className="truncate">
+          Pagamento: <span className="font-medium text-slate-800">{paymentLabel}</span>
+          {' · '}
+          <span className="font-medium text-slate-800">
+            {order.paymentStatus === 'pago'
+              ? 'Pago'
+              : order.paymentReleased
+              ? 'Liberado no chat'
+              : 'Aguardando conferência'}
+          </span>
+        </div>
+        <div className="truncate text-slate-500">
+          Entrega: {order.deliveryAddress}
+        </div>
+      </div>
+
+      {error && (
+        <div className="px-2.5 py-1.5 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-800">
+          {error}
+        </div>
+      )}
+
+      {/* Step-by-step Contextual Actions (strictly one stage at a time) */}
+      {isCanceled ? (
+        <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-[11px] font-medium text-red-800 flex items-center gap-1.5">
+          <XCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>Pedido cancelado no fluxo operacional.</span>
+        </div>
+      ) : isDelivered ? (
+        <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>Pedido entregue com sucesso.</span>
+        </div>
+      ) : isHumanInterventionNeeded ? (
+        <div className="space-y-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
+          <div className="flex items-start gap-1.5 text-[11px] text-amber-900">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              {order.pendingReason ||
+                'Pendência detectada. Resolva com o atendente antes de liberar o pagamento.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => triggerStep('resolver_pendencia')}
+            className="w-full min-h-[38px] px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:bg-amber-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>
+              {busyAction === 'resolver_pendencia'
+                ? 'Liberando pagamento...'
+                : 'Simular atendente: Resolver e liberar pagamento'}
+            </span>
+          </button>
+        </div>
+      ) : order.stage === 'fechar_pedido' ? (
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => triggerStep('separar')}
+          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Boxes className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {busyAction === 'separar'
+              ? 'Separando peças...'
+              : 'Próximo passo: Separar peças (Estoque)'}
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      ) : order.stage === 'separar' ? (
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => triggerStep('conferencia')}
+          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {busyAction === 'conferencia'
+              ? 'Conferindo itens...'
+              : 'Próximo passo: Conferência'}
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      ) : order.stage === 'conferencia' ? (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => triggerStep('pendencias_ok')}
+            className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {busyAction === 'pendencias_ok'
+                ? 'Liberando pagamento...'
+                : order.paymentMethod === 'dinheiro'
+                ? 'Sem pendências: Liberar despacho'
+                : 'Sem pendências: Liberar tela de pagamento'}
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => triggerStep('pendencias_problema')}
+            className="w-full min-h-[38px] px-3 py-1.5 bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 text-xs font-medium rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            <span>
+              {busyAction === 'pendencias_problema'
+                ? 'Registrando pendência...'
+                : 'Simular pendência (exige atendente)'}
+            </span>
+          </button>
+        </div>
+      ) : isAwaitingCustomerPayment ? (
+        <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start gap-2">
+          <CreditCard className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            Conclua o pagamento ({paymentLabel}) no cartão acima para aprovar e liberar o despacho.
+          </span>
+        </div>
+      ) : order.stage === 'pagamento' ? (
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => triggerStep('despacho')}
+          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <PackageOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {busyAction === 'despacho'
+              ? 'Despachando...'
+              : 'Próximo passo: Aprovar e Despachar (NF-e)'}
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      ) : order.stage === 'despacho' ? (
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => triggerStep('rota')}
+          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Truck className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {busyAction === 'rota'
+              ? 'Enviando para rota...'
+              : 'Próximo passo: Sair para rota'}
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      ) : order.stage === 'rota' ? (
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => triggerStep('entregue')}
+          className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {busyAction === 'entregue'
+              ? 'Finalizando...'
+              : 'Próximo passo: Confirmar entregue'}
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+};

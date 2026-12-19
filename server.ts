@@ -1,0 +1,1486 @@
+import 'dotenv/config';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+
+type OrderStage =
+  | 'fechar_pedido'
+  | 'separar'
+  | 'conferencia'
+  | 'pendencias'
+  | 'pagamento'
+  | 'despacho'
+  | 'rota'
+  | 'entregue'
+  | 'cancelado';
+
+type ActorRole =
+  | 'atendente'
+  | 'estoque'
+  | 'conferencia'
+  | 'financeiro'
+  | 'expedicao'
+  | 'motorista'
+  | 'cliente'
+  | 'api_externa';
+
+type EventSource = 'chat_atendente' | 'setor_api' | 'cliente_chat';
+
+interface OrderTimelineEvent {
+  id: string;
+  orderCode: string;
+  stage: OrderStage;
+  sector: string;
+  operator: string;
+  actorRole: ActorRole;
+  source: EventSource;
+  note?: string;
+  timestamp: string;
+}
+
+interface OrderRecord {
+  orderCode: string;
+  chatId: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  quoteNumber?: string;
+  amount: number;
+  paymentMethod?: 'pix' | 'credito' | 'dinheiro';
+  paymentStatus: 'pendente' | 'aguardando' | 'pago';
+  stage: OrderStage;
+  currentSector: string;
+  currentResponsible: string;
+  hasSeparated: boolean;
+  hasConferred: boolean;
+  pendencyChecked: boolean;
+  requiresHumanIntervention: boolean;
+  humanInterventionResolved: boolean;
+  paymentReleased: boolean;
+  pendingReason?: string;
+  trackingCode?: string;
+  updatedAt: string;
+  createdAt: string;
+  timeline: OrderTimelineEvent[];
+}
+
+interface VehicleRecord {
+  id: string;
+  plate?: string;
+  brand: string;
+  model: string;
+  year: string;
+  engine?: string;
+  notes?: string;
+}
+
+interface ChatMessageRecord {
+  id: string;
+  chatId: string;
+  author: 'client' | 'bot' | 'attendant' | 'system';
+  authorName: string;
+  text: string;
+  timestamp: string;
+  quickReplies?: { id: string; label: string; value: string }[];
+  quote?: {
+    quoteNumber: string;
+    erpCode?: string;
+    validUntil: string;
+    status: 'pendente' | 'aprovado' | 'alteracao' | 'recusado';
+    items: {
+      code: string;
+      description: string;
+      brand: string;
+      qty: number;
+      unitPrice: number;
+    }[];
+    notes?: string;
+  };
+  payment?: {
+    orderCode: string;
+    method: 'pix' | 'credito';
+    amount: number;
+    status: 'aguardando' | 'pago' | 'expirado';
+    pixCode?: string;
+    installments?: number;
+    transactionId?: string;
+    paidAt?: string;
+    deliveryAddress?: string;
+  };
+  attachmentLabel?: string;
+  orderEvent?: OrderTimelineEvent;
+}
+
+interface ChatConversationRecord {
+  id: string;
+  uid: string;
+  title: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerCity?: string;
+  customerAddress?: string;
+  deliveryAddress?: string;
+  paymentMethod?: 'pix' | 'credito' | 'dinheiro';
+  approvedQuoteTotal?: number;
+  approvedQuoteNumber?: string;
+  orderCode?: string;
+  orderStage?: OrderStage;
+  syncedOrderEventIds?: string[];
+  companyName?: string;
+  origin?: 'whatsapp' | 'instagram' | 'facebook' | 'direto';
+  category:
+    | 'orcamento'
+    | 'fechar_pedido'
+    | 'pedido'
+    | 'informacoes'
+    | 'cancelamento'
+    | 'geral';
+  status:
+    | 'bot'
+    | 'aguardando'
+    | 'em_atendimento'
+    | 'aguardando_pagamento'
+    | 'resolvido';
+  branch: string;
+  vehicleId?: string;
+  vehicleLabel?: string;
+  botStage: string;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+  assignedAttendant?: string;
+  messages: ChatMessageRecord[];
+}
+
+interface UserSessionPayload {
+  id?: string;
+  uid: string;
+  name?: string;
+  contact: string;
+  city?: string;
+  address?: string;
+  companyName?: string;
+  profileType?: 'b2c' | 'b2b' | 'anon' | 'attendant';
+  isAnonymous?: boolean;
+  origin?: 'whatsapp' | 'instagram' | 'facebook' | 'direto';
+  branch?: string;
+}
+
+const BRANCHES = [
+  'Filial Centro · SP',
+  'Filial Zona Leste · SP',
+  'Filial Campinas · SP',
+  'Filial ABC · Santo André',
+];
+
+const STAGE_LABEL_MAP: Record<OrderStage, string> = {
+  fechar_pedido: 'Fechar pedido',
+  separar: 'Separar',
+  conferencia: 'Conferência',
+  pendencias: 'Pendências',
+  pagamento: 'Pagamento',
+  despacho: 'Despacho',
+  rota: 'Rota',
+  entregue: 'Entregue',
+  cancelado: 'Cancelado',
+};
+
+const STAGE_DEFAULT_SECTOR: Record<
+  OrderStage,
+  { sector: string; role: ActorRole; defaultOperator: string }
+> = {
+  fechar_pedido: {
+    sector: 'Comercial · Chat',
+    role: 'atendente',
+    defaultOperator: 'Marcos Oliveira',
+  },
+  separar: {
+    sector: 'Estoque · WMS',
+    role: 'estoque',
+    defaultOperator: 'Equipe Separação',
+  },
+  conferencia: {
+    sector: 'Conferência · Balcão',
+    role: 'conferencia',
+    defaultOperator: 'Conferente Plantão',
+  },
+  pendencias: {
+    sector: 'Pendências · Tratativa',
+    role: 'atendente',
+    defaultOperator: 'Marcos Oliveira',
+  },
+  pagamento: {
+    sector: 'Financeiro · Checkout',
+    role: 'financeiro',
+    defaultOperator: 'Gateway RotaPeças',
+  },
+  despacho: {
+    sector: 'Expedição · NF-e',
+    role: 'expedicao',
+    defaultOperator: 'Expedição Filial',
+  },
+  rota: {
+    sector: 'Logística · Motorista',
+    role: 'motorista',
+    defaultOperator: 'Entregador Rota',
+  },
+  entregue: {
+    sector: 'Entrega Concluída',
+    role: 'motorista',
+    defaultOperator: 'Entregador Rota',
+  },
+  cancelado: {
+    sector: 'Cancelamento',
+    role: 'atendente',
+    defaultOperator: 'Marcos Oliveira',
+  },
+};
+
+function normalizePhone(raw: string): string {
+  return raw.replace(/\D/g, '');
+}
+
+function formatPhoneDisplay(raw: string): string {
+  const digits = normalizePhone(raw);
+  if (digits.length === 11) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return raw.trim();
+}
+
+function buildPixPayload(orderCode: string, amount: number): string {
+  const cleanCode = orderCode.replace(/[^A-Z0-9]/gi, '');
+  const cents = Math.round(amount * 100);
+  return `00020126580014BR.GOV.BCB.PIX0136rotapecas-pix-${cleanCode.toLowerCase()}5204000053039865406${(cents / 100).toFixed(2)}5802BR5915ROTAPECAS AUTO6009SAO PAULO62120508${cleanCode}6304A1B2`;
+}
+
+function minutesAgo(mins: number): string {
+  return new Date(Date.now() - mins * 60_000).toISOString();
+}
+
+function createInitialOrders(): OrderRecord[] {
+  return [];
+}
+
+function createInitialVehicles(): Record<string, VehicleRecord[]> {
+  return {
+    uid_11987654321: [
+      {
+        id: 'veh-b2c-1',
+        plate: 'GTR-8A14',
+        brand: 'Volkswagen',
+        model: 'Gol Highline',
+        year: '2018',
+        engine: '1.6 8V',
+        notes: 'Uso diário',
+      },
+      {
+        id: 'veh-b2c-2',
+        plate: 'PQR-3C52',
+        brand: 'Honda',
+        model: 'HR-V EXL',
+        year: '2021',
+        engine: '1.8 FlexOne',
+      },
+    ],
+    uid_11977665544: [
+      {
+        id: 'veh-b2b-1',
+        plate: 'FGH-4J21',
+        brand: 'Volkswagen',
+        model: 'Saveiro Robust',
+        year: '2021',
+        engine: '1.6 MSI Flex',
+      },
+      {
+        id: 'veh-b2b-2',
+        plate: 'BRA-2E19',
+        brand: 'Fiat',
+        model: 'Ducato Cargo',
+        year: '2020',
+        engine: '2.3 MultiJet Diesel',
+      },
+    ],
+  };
+}
+
+function createInitialChats(): ChatConversationRecord[] {
+  return [
+    {
+      id: 'chat-att-1',
+      uid: 'uid_11977665544',
+      title: 'Lote Freios · Saveiro',
+      customerName: 'Carlos Mendes',
+      customerPhone: '(11) 97766-5544',
+      customerCity: 'Campinas - SP',
+      customerAddress: 'Av. Brasil, 1850 - Jardim Chapadão, Campinas - SP',
+      companyName: 'Oficina Mecânica Alfa',
+      origin: 'whatsapp',
+      category: 'orcamento',
+      status: 'em_atendimento',
+      branch: BRANCHES[2],
+      vehicleId: 'veh-b2b-1',
+      vehicleLabel: 'VW Saveiro Robust 2021 · FGH-4J21',
+      botStage: 'human_handoff',
+      unreadCount: 1,
+      assignedAttendant: 'Marcos Oliveira',
+      createdAt: minutesAgo(18),
+      updatedAt: minutesAgo(2),
+      messages: [
+        {
+          id: 'm-att-1',
+          chatId: 'chat-att-1',
+          author: 'client',
+          authorName: 'Carlos Mendes (Oficina Alfa)',
+          text: 'Preciso cotar 2 jogos de pastilha dianteira e discos para Saveiro Robust 2021.',
+          timestamp: minutesAgo(18),
+        },
+        {
+          id: 'm-att-1b',
+          chatId: 'chat-att-1',
+          author: 'attendant',
+          authorName: 'Marcos Oliveira',
+          text: 'Montei o orçamento para sua análise. Ao aprovar, confirmamos endereço e encaminhamos para separação e conferência:',
+          timestamp: minutesAgo(2),
+          quote: {
+            quoteNumber: 'ORC-9042',
+            erpCode: 'ERP-44180',
+            validUntil: 'Hoje até 18:00',
+            status: 'pendente',
+            notes: 'Condição oficina · disponibilidade imediata para separação.',
+            items: [
+              {
+                code: 'COBREQ-N266',
+                description: 'Jogo Pastilha Freio Dianteiro',
+                brand: 'Cobreq',
+                qty: 2,
+                unitPrice: 128.9,
+              },
+              {
+                code: 'FREMAX-BD3890',
+                description: 'Par Disco de Freio Ventilado 256mm',
+                brand: 'Fremax',
+                qty: 2,
+                unitPrice: 284.0,
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'chat-att-2',
+      uid: 'uid_11966554433',
+      title: 'Cotação Ducato · Auto Center Paulista',
+      customerName: 'Fernanda Lima',
+      customerPhone: '(11) 96655-4433',
+      customerCity: 'São Paulo - SP',
+      customerAddress: 'Rua Augusta, 910 - Consolação, São Paulo - SP',
+      companyName: 'Auto Center Paulista',
+      origin: 'whatsapp',
+      category: 'orcamento',
+      status: 'em_atendimento',
+      branch: BRANCHES[0],
+      vehicleLabel: 'Fiat Ducato 2020',
+      botStage: 'human_handoff',
+      unreadCount: 1,
+      assignedAttendant: 'Marcos Oliveira',
+      createdAt: minutesAgo(25),
+      updatedAt: minutesAgo(5),
+      messages: [
+        {
+          id: 'm-att-2',
+          chatId: 'chat-att-2',
+          author: 'client',
+          authorName: 'Fernanda Lima (Auto Center Paulista)',
+          text: 'Olá, quero confirmar o orçamento para Ducato 2020 e fechar o pedido.',
+          timestamp: minutesAgo(25),
+        },
+        {
+          id: 'm-att-2b',
+          chatId: 'chat-att-2',
+          author: 'attendant',
+          authorName: 'Marcos Oliveira',
+          text: 'Segue a cotação atualizada da Ducato 2020:',
+          timestamp: minutesAgo(5),
+          quote: {
+            quoteNumber: 'ORC-9045',
+            erpCode: 'ERP-44210',
+            validUntil: 'Hoje até 18:00',
+            status: 'pendente',
+            notes: 'Sujeito a separação e conferência física antes da liberação do pagamento.',
+            items: [
+              {
+                code: 'GATES-K015',
+                description: 'Kit Correia Dentada + Tensor',
+                brand: 'Gates',
+                qty: 1,
+                unitPrice: 486.0,
+              },
+              {
+                code: 'MOBIL-5W30',
+                description: 'Óleo Sintético 5W30 (4 Litros)',
+                brand: 'Mobil Super',
+                qty: 1,
+                unitPrice: 188.0,
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'chat-att-3',
+      uid: 'uid_11987654321',
+      title: 'Kit Freio Dianteiro · Gol 2018',
+      customerName: 'João Silva',
+      customerPhone: '(11) 98765-4321',
+      customerCity: 'São Paulo - SP',
+      customerAddress: 'Rua das Oficinas, 420 - Mooca, São Paulo - SP',
+      origin: 'whatsapp',
+      category: 'orcamento',
+      status: 'em_atendimento',
+      branch: BRANCHES[0],
+      vehicleId: 'veh-b2c-1',
+      vehicleLabel: 'VW Gol Highline 2018 · GTR-8A14',
+      botStage: 'human_handoff',
+      unreadCount: 0,
+      assignedAttendant: 'Camila Santos',
+      createdAt: minutesAgo(30),
+      updatedAt: minutesAgo(9),
+      messages: [
+        {
+          id: 'm-att-3a',
+          chatId: 'chat-att-3',
+          author: 'client',
+          authorName: 'João Silva',
+          text: 'Olá! Preciso de pastilha e disco dianteiro para o meu Gol Highline 2018.',
+          timestamp: minutesAgo(30),
+        },
+        {
+          id: 'm-att-3b',
+          chatId: 'chat-att-3',
+          author: 'attendant',
+          authorName: 'Camila Santos',
+          text: 'Olá João! Preparei o orçamento abaixo para o seu Gol 2018. Ao aprovar, o pedido passa por separação, conferência e pendências antes de liberar o pagamento aqui no chat:',
+          timestamp: minutesAgo(9),
+          quote: {
+            quoteNumber: 'ORC-9038',
+            erpCode: 'ERP-44176',
+            validUntil: 'Hoje até 18:00',
+            status: 'pendente',
+            notes: 'Peças originais com garantia de 90 dias.',
+            items: [
+              {
+                code: 'COBREQ-N266',
+                description: 'Jogo Pastilha Freio Dianteiro',
+                brand: 'Cobreq',
+                qty: 1,
+                unitPrice: 128.9,
+              },
+              {
+                code: 'FREMAX-BD3890',
+                description: 'Par Disco de Freio Ventilado',
+                brand: 'Fremax',
+                qty: 1,
+                unitPrice: 284.0,
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'chat-att-4',
+      uid: 'uid_11955443322',
+      title: 'Dúvida · Compatibilidade de amortecedor',
+      customerName: 'Maria Souza',
+      customerPhone: '(11) 95544-3322',
+      customerCity: 'Santo André - SP',
+      origin: 'instagram',
+      category: 'informacoes',
+      status: 'aguardando',
+      branch: BRANCHES[3],
+      botStage: 'human_handoff',
+      unreadCount: 0,
+      assignedAttendant: 'Marcos Oliveira',
+      createdAt: minutesAgo(45),
+      updatedAt: minutesAgo(16),
+      messages: [
+        {
+          id: 'm-att-4',
+          chatId: 'chat-att-4',
+          author: 'client',
+          authorName: 'Maria Souza',
+          text: 'Vocês aceitam troca se a peça não servir no modelo 2019 e qual o horário de sábado?',
+          timestamp: minutesAgo(16),
+        },
+      ],
+    },
+    {
+      id: 'chat-att-5',
+      uid: 'uid_11991230000',
+      title: 'Cotação rápida · Correia dentada Onix',
+      customerPhone: '(11) 99123-0000',
+      origin: 'facebook',
+      category: 'orcamento',
+      status: 'aguardando',
+      branch: BRANCHES[1],
+      botStage: 'human_handoff',
+      unreadCount: 0,
+      createdAt: minutesAgo(60),
+      updatedAt: minutesAgo(22),
+      messages: [
+        {
+          id: 'm-att-5',
+          chatId: 'chat-att-5',
+          author: 'client',
+          authorName: '(11) 99123-0000',
+          text: 'Quanto sai o kit de correia dentada para Onix 1.0?',
+          timestamp: minutesAgo(22),
+        },
+      ],
+    },
+  ];
+}
+
+let ordersStore: OrderRecord[] = createInitialOrders();
+let chatsStore: ChatConversationRecord[] = createInitialChats();
+let vehiclesStore: Record<string, VehicleRecord[]> = createInitialVehicles();
+let typingStore: Record<string, { authorName: string; expiresAt: number }> = {};
+
+function getActiveTyping(): Record<string, { authorName: string; expiresAt: number }> {
+  const now = Date.now();
+  const active: Record<string, { authorName: string; expiresAt: number }> = {};
+  for (const [chatId, entry] of Object.entries(typingStore)) {
+    if (entry.expiresAt > now) {
+      active[chatId] = entry;
+    } else {
+      delete typingStore[chatId];
+    }
+  }
+  return active;
+}
+
+function normalizeOrderCode(raw: string): string {
+  const trimmed = decodeURIComponent(raw).trim();
+  return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+}
+
+function isValidStage(value: string): value is OrderStage {
+  return (
+    value === 'fechar_pedido' ||
+    value === 'separar' ||
+    value === 'conferencia' ||
+    value === 'pendencias' ||
+    value === 'pagamento' ||
+    value === 'despacho' ||
+    value === 'rota' ||
+    value === 'entregue' ||
+    value === 'cancelado'
+  );
+}
+
+function syncOrderEventsIntoServerChat(
+  order: OrderRecord,
+  events: OrderTimelineEvent[]
+): void {
+  const chatIdx = chatsStore.findIndex(
+    (c) =>
+      c.id === order.chatId ||
+      (c.orderCode && c.orderCode.toLowerCase() === order.orderCode.toLowerCase())
+  );
+  if (chatIdx < 0) return;
+
+  const chat = chatsStore[chatIdx];
+  const syncedSet = new Set(chat.syncedOrderEventIds ?? []);
+  let messages = [...chat.messages];
+
+  // Mark existing PaymentCard as paid whenever order reaches paymentStatus === 'pago'
+  if (order.paymentStatus === 'pago') {
+    messages = messages.map((m) =>
+      m.payment?.orderCode === order.orderCode && m.payment.status !== 'pago'
+        ? {
+            ...m,
+            payment: {
+              ...m.payment,
+              status: 'pago',
+              paidAt: m.payment.paidAt ?? order.updatedAt,
+              transactionId:
+                m.payment.transactionId ??
+                `PG-${order.orderCode.replace(/[^A-Z0-9]/gi, '')}`,
+            },
+          }
+        : m
+    );
+  }
+
+  for (const evt of events) {
+    if (syncedSet.has(evt.id)) continue;
+    syncedSet.add(evt.id);
+
+    // Avoid duplicating messages already created directly by cliente_chat
+    if (evt.source === 'cliente_chat') continue;
+
+    const stageName = STAGE_LABEL_MAP[evt.stage];
+    const sourceLabel =
+      evt.source === 'setor_api' ? `${evt.sector} (via API)` : evt.sector;
+    const hasExistingPaymentCard = messages.some(
+      (m) => m.payment?.orderCode === order.orderCode
+    );
+    const shouldAttachPaymentCard =
+      evt.stage === 'pagamento' &&
+      order.paymentReleased &&
+      order.paymentStatus !== 'pago' &&
+      order.paymentMethod !== 'dinheiro' &&
+      !hasExistingPaymentCard;
+
+    const methodForCard: 'pix' | 'credito' =
+      order.paymentMethod === 'credito' ? 'credito' : 'pix';
+
+    const extraHumanHint =
+      evt.stage === 'pendencias' &&
+      order.stage === 'pendencias' &&
+      order.requiresHumanIntervention
+        ? '\nIntervenção humana do atendente necessária antes de liberar o pagamento.'
+        : '';
+
+    const extraPaymentHint = shouldAttachPaymentCard
+      ? '\nPreencha os dados abaixo para concluir o pagamento e liberar o despacho.'
+      : '';
+
+    const msgId = `msg-ord-${evt.id}`;
+    if (!messages.some((m) => m.id === msgId)) {
+      messages.push({
+        id: msgId,
+        chatId: chat.id,
+        author: evt.source === 'chat_atendente' ? 'attendant' : 'system',
+        authorName: `${evt.operator} · ${sourceLabel}`,
+        text: `Pedido ${order.orderCode} — ${stageName}.${
+          evt.note ? `\n${evt.note}` : ''
+        }${extraHumanHint}${extraPaymentHint}`,
+        timestamp: evt.timestamp,
+        orderEvent: evt,
+        payment: shouldAttachPaymentCard
+          ? {
+              orderCode: order.orderCode,
+              method: methodForCard,
+              amount: order.amount || 412.9,
+              status: 'aguardando',
+              pixCode:
+                methodForCard === 'pix'
+                  ? buildPixPayload(order.orderCode, order.amount || 412.9)
+                  : undefined,
+              deliveryAddress: order.deliveryAddress,
+            }
+          : undefined,
+      });
+    }
+  }
+
+  const targetStatus: ChatConversationRecord['status'] =
+    order.stage === 'entregue' || order.stage === 'cancelado'
+      ? 'resolvido'
+      : order.stage === 'pagamento' && order.paymentStatus !== 'pago'
+      ? 'aguardando_pagamento'
+      : 'em_atendimento';
+
+  const targetCategory: ChatConversationRecord['category'] =
+    order.stage === 'cancelado'
+      ? 'cancelamento'
+      : order.stage === 'separar' ||
+        order.stage === 'conferencia' ||
+        order.stage === 'despacho' ||
+        order.stage === 'rota' ||
+        order.stage === 'entregue'
+      ? 'pedido'
+      : 'fechar_pedido';
+
+  chatsStore[chatIdx] = {
+    ...chat,
+    orderCode: order.orderCode,
+    orderStage: order.stage,
+    deliveryAddress: order.deliveryAddress || chat.deliveryAddress,
+    paymentMethod: order.paymentMethod ?? chat.paymentMethod,
+    approvedQuoteTotal: order.amount || chat.approvedQuoteTotal,
+    approvedQuoteNumber: order.quoteNumber ?? chat.approvedQuoteNumber,
+    category: targetCategory,
+    status: targetStatus,
+    syncedOrderEventIds: [...syncedSet],
+    updatedAt: order.updatedAt,
+    messages,
+  };
+}
+
+async function startServer() {
+  const app = express();
+  const port = Number(process.env.PORT) || 3000;
+
+  app.use(express.json());
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      storage: 'server_memory',
+      chatsCount: chatsStore.length,
+      ordersCount: ordersStore.length,
+    });
+  });
+
+  // ==========================================================
+  // CHATS, MESSAGES, TYPING & VEHICLES (Server Memory Store)
+  // ==========================================================
+  app.get('/api/chats', (req: Request, res: Response) => {
+    const uid = typeof req.query.uid === 'string' ? req.query.uid : undefined;
+    const filtered = uid ? chatsStore.filter((c) => c.uid === uid) : chatsStore;
+    res.json({ chats: filtered, typing: getActiveTyping() });
+  });
+
+  app.get('/api/chats/:chatId', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const found = chatsStore.find((c) => c.id === chatId);
+    if (!found) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+    res.json({ chat: found });
+  });
+
+  app.post('/api/chats/find-or-create', (req: Request, res: Response) => {
+    const body = req.body as { session?: UserSessionPayload };
+    const session = body?.session;
+    if (!session || !session.uid || !session.contact) {
+      res.status(400).json({ error: 'session.uid e session.contact são obrigatórios.' });
+      return;
+    }
+
+    const normalizedTarget = normalizePhone(session.contact);
+    const existingIndex = chatsStore.findIndex(
+      (c) =>
+        c.uid === session.uid ||
+        (normalizedTarget.length >= 8 &&
+          normalizePhone(c.customerPhone || '') === normalizedTarget)
+    );
+
+    if (existingIndex >= 0) {
+      const existing = chatsStore[existingIndex];
+      const updated: ChatConversationRecord = {
+        ...existing,
+        uid: session.uid,
+        customerPhone: session.contact,
+        customerName: session.isAnonymous
+          ? existing.customerName
+          : session.name || existing.customerName,
+        customerCity: session.city || existing.customerCity,
+        customerAddress: session.address || existing.customerAddress,
+        companyName: session.companyName || existing.companyName,
+      };
+      chatsStore[existingIndex] = updated;
+      res.json({ chat: updated, created: false });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const chatId = `chat-${session.uid}-${Date.now().toString(36)}`;
+    const greetingName =
+      !session.isAnonymous && session.name ? session.name : 'visitante';
+    const originText =
+      session.origin === 'whatsapp'
+        ? 'via WhatsApp'
+        : session.origin === 'instagram'
+        ? 'via Instagram'
+        : session.origin === 'facebook'
+        ? 'via Facebook'
+        : '';
+
+    const created: ChatConversationRecord = {
+      id: chatId,
+      uid: session.uid,
+      title: session.isAnonymous
+        ? `Atendimento ${formatPhoneDisplay(session.contact)}`
+        : `Atendimento · ${session.name}`,
+      customerName: session.isAnonymous ? undefined : session.name,
+      customerPhone: session.contact,
+      customerCity: session.city,
+      customerAddress: session.address,
+      companyName: session.companyName,
+      origin: session.origin || 'direto',
+      category: 'orcamento',
+      status: 'bot',
+      branch: session.branch || BRANCHES[0],
+      botStage: 'menu',
+      unreadCount: 1,
+      createdAt: now,
+      updatedAt: now,
+      messages: [
+        {
+          id: `msg-${Date.now()}`,
+          chatId,
+          author: 'bot',
+          authorName: 'Assistente RotaPeças',
+          text: `Olá${greetingName !== 'visitante' ? `, ${greetingName}` : ''}! Seu atendimento ${originText ? `(${originText}) ` : ''}foi iniciado com o contato ${formatPhoneDisplay(session.contact)}. Escolha uma opção abaixo ou descreva a peça que procura:`,
+          timestamp: now,
+          quickReplies: [
+            { id: 'qr-orc', label: 'Orçamento de peças', value: 'Orçamento' },
+            { id: 'qr-fec', label: 'Fechar pedido', value: 'Fechar pedido' },
+            { id: 'qr-ped', label: 'Status do pedido', value: 'Status do pedido' },
+            { id: 'qr-inf', label: 'Dúvidas', value: 'Dúvidas' },
+          ],
+        },
+      ],
+    };
+
+    chatsStore = [created, ...chatsStore];
+    res.status(201).json({ chat: created, created: true });
+  });
+
+  app.patch('/api/chats/:chatId', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const idx = chatsStore.findIndex((c) => c.id === chatId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+    const patch = req.body as Partial<ChatConversationRecord>;
+    const current = chatsStore[idx];
+    const updated: ChatConversationRecord = {
+      ...current,
+      ...patch,
+      id: current.id,
+      messages: current.messages,
+      updatedAt: patch.updatedAt || current.updatedAt,
+    };
+    chatsStore[idx] = updated;
+    res.json({ chat: updated });
+  });
+
+  app.post('/api/chats/:chatId/messages', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const idx = chatsStore.findIndex((c) => c.id === chatId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+
+    const body = req.body as {
+      message?: ChatMessageRecord;
+      chatPatch?: Partial<ChatConversationRecord>;
+      incrementUnread?: boolean;
+    };
+    if (!body.message || !body.message.id || !body.message.text) {
+      res.status(400).json({ error: 'Mensagem inválida.' });
+      return;
+    }
+
+    const current = chatsStore[idx];
+    const alreadyExists = current.messages.some((m) => m.id === body.message!.id);
+    const messages = alreadyExists
+      ? current.messages
+      : [...current.messages, { ...body.message, chatId: current.id }];
+
+    const patch = body.chatPatch || {};
+    const updated: ChatConversationRecord = {
+      ...current,
+      ...patch,
+      id: current.id,
+      messages,
+      unreadCount: body.incrementUnread
+        ? current.unreadCount + 1
+        : patch.unreadCount ?? current.unreadCount,
+      updatedAt: body.message.timestamp || new Date().toISOString(),
+    };
+
+    chatsStore[idx] = updated;
+    delete typingStore[chatId];
+    res.status(201).json({ chat: updated, message: body.message });
+  });
+
+  app.patch(
+    '/api/chats/:chatId/messages/:messageId',
+    (req: Request, res: Response) => {
+      const chatId = decodeURIComponent(String(req.params.chatId));
+      const messageId = decodeURIComponent(String(req.params.messageId));
+      const idx = chatsStore.findIndex((c) => c.id === chatId);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Conversa não encontrada.' });
+        return;
+      }
+
+      const body = req.body as {
+        messagePatch?: Partial<ChatMessageRecord>;
+        chatPatch?: Partial<ChatConversationRecord>;
+      };
+      const current = chatsStore[idx];
+      let updatedMessage: ChatMessageRecord | undefined;
+
+      const messages = current.messages.map((m) => {
+        if (m.id !== messageId) return m;
+        updatedMessage = {
+          ...m,
+          ...(body.messagePatch || {}),
+          id: m.id,
+          chatId: m.chatId,
+        };
+        return updatedMessage;
+      });
+
+      const patch = body.chatPatch || {};
+      const updated: ChatConversationRecord = {
+        ...current,
+        ...patch,
+        id: current.id,
+        messages,
+        updatedAt: patch.updatedAt || new Date().toISOString(),
+      };
+      chatsStore[idx] = updated;
+      res.json({ chat: updated, message: updatedMessage });
+    }
+  );
+
+  app.post('/api/chats/:chatId/typing', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const { authorName } = (req.body || {}) as { authorName?: string | null };
+    if (!authorName) {
+      delete typingStore[chatId];
+    } else {
+      typingStore[chatId] = {
+        authorName,
+        expiresAt: Date.now() + 5000,
+      };
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/chats/:chatId', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    chatsStore = chatsStore.filter((c) => c.id !== chatId);
+    delete typingStore[chatId];
+    res.json({ ok: true });
+  });
+
+  app.post('/api/chats/reset', (_req: Request, res: Response) => {
+    chatsStore = createInitialChats();
+    ordersStore = createInitialOrders();
+    vehiclesStore = createInitialVehicles();
+    typingStore = {};
+    res.json({ chats: chatsStore, orders: ordersStore });
+  });
+
+  app.get('/api/vehicles/:uid', (req: Request, res: Response) => {
+    const uid = decodeURIComponent(String(req.params.uid));
+    res.json({ vehicles: vehiclesStore[uid] ?? [] });
+  });
+
+  app.post('/api/vehicles/:uid', (req: Request, res: Response) => {
+    const uid = decodeURIComponent(String(req.params.uid));
+    const body = req.body as Partial<VehicleRecord>;
+    if (!body.brand || !body.model || !body.year) {
+      res.status(400).json({ error: 'brand, model e year são obrigatórios.' });
+      return;
+    }
+    const created: VehicleRecord = {
+      id: `veh-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      plate: body.plate ? body.plate.trim().toUpperCase() : undefined,
+      brand: body.brand.trim(),
+      model: body.model.trim(),
+      year: body.year.trim(),
+      engine: body.engine?.trim() || undefined,
+      notes: body.notes?.trim() || undefined,
+    };
+    const next = [created, ...(vehiclesStore[uid] ?? [])];
+    vehiclesStore[uid] = next;
+    res.status(201).json({ vehicle: created, vehicles: next });
+  });
+
+  // ==========================================================
+  // ORDERS PIPELINE (Server Memory Store + Auto Chat Sync)
+  // ==========================================================
+  app.get('/api/orders', (req: Request, res: Response) => {
+    const chatId =
+      typeof req.query.chatId === 'string' ? req.query.chatId : undefined;
+    const filtered = chatId
+      ? ordersStore.filter((o) => o.chatId === chatId)
+      : ordersStore;
+    res.json({ orders: filtered });
+  });
+
+  app.get('/api/orders/:orderCode', (req: Request, res: Response) => {
+    const code = normalizeOrderCode(String(req.params.orderCode));
+    const found = ordersStore.find(
+      (o) => o.orderCode.toLowerCase() === code.toLowerCase()
+    );
+    if (!found) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+    res.json({ order: found });
+  });
+
+  app.post('/api/orders', (req: Request, res: Response) => {
+    const body = req.body as Partial<OrderRecord> & {
+      operator?: string;
+      note?: string;
+      source?: EventSource;
+    };
+
+    if (!body.chatId || !body.orderCode) {
+      res.status(400).json({ error: 'chatId e orderCode são obrigatórios.' });
+      return;
+    }
+
+    const orderCode = normalizeOrderCode(body.orderCode);
+    const now = new Date().toISOString();
+    const initialStage: OrderStage =
+      body.stage && isValidStage(body.stage) ? body.stage : 'fechar_pedido';
+    const stageInfo = STAGE_DEFAULT_SECTOR[initialStage];
+
+    const existingIndex = ordersStore.findIndex(
+      (o) => o.orderCode.toLowerCase() === orderCode.toLowerCase()
+    );
+
+    if (existingIndex >= 0) {
+      const current = ordersStore[existingIndex];
+      const updated: OrderRecord = {
+        ...current,
+        ...body,
+        orderCode,
+        updatedAt: now,
+      };
+      ordersStore[existingIndex] = updated;
+      syncOrderEventsIntoServerChat(updated, []);
+      res.json({ order: updated });
+      return;
+    }
+
+    const createdEvent: OrderTimelineEvent = {
+      id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderCode,
+      stage: initialStage,
+      sector: body.currentSector || stageInfo.sector,
+      operator: body.operator || stageInfo.defaultOperator,
+      actorRole: stageInfo.role,
+      source: body.source || 'chat_atendente',
+      note:
+        body.note ||
+        `Pedido ${orderCode} aberto${body.quoteNumber ? ` a partir do orçamento ${body.quoteNumber}` : ''}.`,
+      timestamp: now,
+    };
+
+    const created: OrderRecord = {
+      orderCode,
+      chatId: body.chatId,
+      customerName: body.customerName || 'Cliente',
+      customerPhone: body.customerPhone || '',
+      deliveryAddress: body.deliveryAddress || 'Retirada no balcão',
+      quoteNumber: body.quoteNumber,
+      amount: typeof body.amount === 'number' ? body.amount : 0,
+      paymentMethod: body.paymentMethod,
+      paymentStatus: body.paymentStatus || 'pendente',
+      stage: initialStage,
+      currentSector: createdEvent.sector,
+      currentResponsible: createdEvent.operator,
+      hasSeparated: initialStage === 'separar',
+      hasConferred: false,
+      pendencyChecked: false,
+      requiresHumanIntervention: false,
+      humanInterventionResolved: false,
+      paymentReleased: false,
+      trackingCode: body.trackingCode,
+      createdAt: now,
+      updatedAt: now,
+      timeline: [createdEvent],
+    };
+
+    ordersStore = [created, ...ordersStore];
+    syncOrderEventsIntoServerChat(created, [createdEvent]);
+    res.status(201).json({ order: created, event: createdEvent });
+  });
+
+  const handleStageTransition = (
+    req: Request,
+    res: Response,
+    forcedSource?: EventSource
+  ) => {
+    const rawCode =
+      (req.params.orderCode as string | undefined) ||
+      (req.body?.orderCode as string | undefined) ||
+      '';
+    if (!rawCode) {
+      res.status(400).json({ error: 'orderCode é obrigatório.' });
+      return;
+    }
+
+    const code = normalizeOrderCode(rawCode);
+    const idx = ordersStore.findIndex(
+      (o) => o.orderCode.toLowerCase() === code.toLowerCase()
+    );
+    if (idx < 0) {
+      res.status(404).json({ error: `Pedido ${code} não encontrado.` });
+      return;
+    }
+
+    const {
+      stage,
+      sector,
+      operator,
+      actorRole,
+      source,
+      note,
+      paymentStatus,
+      paymentMethod,
+      trackingCode,
+      requiresHumanIntervention,
+      pendencyOutcome,
+    } = req.body as {
+      stage?: string;
+      sector?: string;
+      operator?: string;
+      actorRole?: ActorRole;
+      source?: EventSource;
+      note?: string;
+      paymentStatus?: OrderRecord['paymentStatus'];
+      paymentMethod?: OrderRecord['paymentMethod'];
+      trackingCode?: string;
+      requiresHumanIntervention?: boolean;
+      pendencyOutcome?: 'sem_pendencia' | 'com_problema';
+    };
+
+    if (!stage || !isValidStage(stage)) {
+      res.status(400).json({ error: 'Etapa de pedido inválida.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const current = ordersStore[idx];
+    const effectiveSource: EventSource =
+      forcedSource || source || 'chat_atendente';
+    const effectiveRole: ActorRole =
+      actorRole || STAGE_DEFAULT_SECTOR[stage].role;
+    const defaults = STAGE_DEFAULT_SECTOR[stage];
+
+    if (stage === 'conferencia' && !current.hasSeparated) {
+      res.status(400).json({
+        error:
+          'O pedido precisa passar pela etapa Separar (Estoque) antes de ir para Conferência.',
+      });
+      return;
+    }
+
+    if (
+      stage === 'pendencias' &&
+      (!current.hasSeparated || !current.hasConferred)
+    ) {
+      res.status(400).json({
+        error: 'Conclua Separar e Conferência antes de verificar Pendências.',
+      });
+      return;
+    }
+
+    if (stage === 'pagamento') {
+      if (
+        !current.hasSeparated ||
+        !current.hasConferred ||
+        !current.pendencyChecked
+      ) {
+        res.status(400).json({
+          error:
+            'Antes de liberar o pagamento ao cliente no chat, o pedido precisa passar por Separar, Conferir e Ver Pendências.',
+        });
+        return;
+      }
+
+      if (
+        current.requiresHumanIntervention &&
+        !current.humanInterventionResolved &&
+        effectiveSource !== 'chat_atendente' &&
+        effectiveRole !== 'atendente'
+      ) {
+        res.status(400).json({
+          error:
+            'Pendência aberta exige intervenção humana do atendente antes de liberar o pagamento no chat.',
+        });
+        return;
+      }
+    }
+
+    if (stage === 'despacho' || stage === 'rota' || stage === 'entregue') {
+      if (!current.paymentReleased) {
+        res.status(400).json({
+          error:
+            'O pagamento ainda não foi liberado após separação, conferência e pendências.',
+        });
+        return;
+      }
+      if (
+        current.paymentMethod !== 'dinheiro' &&
+        current.paymentStatus !== 'pago' &&
+        paymentStatus !== 'pago'
+      ) {
+        res.status(400).json({
+          error:
+            'Aguarde o cliente concluir o pagamento no chat antes de avançar para Despacho/Rota.',
+        });
+        return;
+      }
+    }
+
+    const event: OrderTimelineEvent = {
+      id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderCode: current.orderCode,
+      stage,
+      sector: sector?.trim() || defaults.sector,
+      operator: operator?.trim() || defaults.defaultOperator,
+      actorRole: effectiveRole,
+      source: effectiveSource,
+      note: note?.trim() || undefined,
+      timestamp: now,
+    };
+
+    const nextHasSeparated = current.hasSeparated || stage === 'separar';
+    const nextHasConferred = current.hasConferred || stage === 'conferencia';
+    const nextPendencyChecked =
+      current.pendencyChecked || stage === 'pendencias';
+    let nextRequiresHuman = current.requiresHumanIntervention;
+    let nextHumanResolved = current.humanInterventionResolved;
+    let nextPaymentReleased = current.paymentReleased;
+    let nextStage: OrderStage = stage;
+    let nextSector = event.sector;
+    let nextOperator = event.operator;
+    let nextPendingReason = current.pendingReason;
+    const addedEvents: OrderTimelineEvent[] = [event];
+
+    if (stage === 'pendencias') {
+      const hasProblem =
+        pendencyOutcome === 'com_problema' ||
+        (pendencyOutcome !== 'sem_pendencia' &&
+          requiresHumanIntervention !== false);
+
+      if (!hasProblem) {
+        nextRequiresHuman = false;
+        nextHumanResolved = false;
+        nextPendingReason = undefined;
+        nextPaymentReleased = true;
+        nextStage = 'pagamento';
+        nextSector = STAGE_DEFAULT_SECTOR.pagamento.sector;
+        nextOperator = 'Sistema RotaPeças (Automático)';
+
+        const releaseTime = new Date(Date.now() + 10).toISOString();
+        addedEvents.push({
+          id: `evt-${Date.now() + 1}-${Math.random().toString(36).slice(2, 6)}`,
+          orderCode: current.orderCode,
+          stage: 'pagamento',
+          sector: STAGE_DEFAULT_SECTOR.pagamento.sector,
+          operator: 'Sistema RotaPeças (Automático)',
+          actorRole: 'financeiro',
+          source: 'setor_api',
+          note:
+            current.paymentMethod === 'dinheiro'
+              ? 'Verificação concluída sem pendências. Pagamento em Dinheiro liberado para despacho.'
+              : 'Verificação concluída sem pendências. Pagamento liberado ao cliente no chat.',
+          timestamp: releaseTime,
+        });
+      } else {
+        nextRequiresHuman = true;
+        nextHumanResolved = false;
+        nextPaymentReleased = false;
+        nextPendingReason =
+          event.note ||
+          'Divergência encontrada na conferência. Aguardando intervenção humana do atendente.';
+      }
+    } else if (stage === 'pagamento') {
+      if (
+        current.requiresHumanIntervention &&
+        !current.humanInterventionResolved
+      ) {
+        nextHumanResolved = true;
+        nextRequiresHuman = false;
+      }
+      nextPendingReason = undefined;
+      nextPaymentReleased = true;
+    } else if (stage === 'separar' || stage === 'conferencia') {
+      nextPendingReason = undefined;
+    }
+
+    const nextPaymentStatus: OrderRecord['paymentStatus'] =
+      paymentStatus ??
+      (nextStage === 'pagamento' && current.paymentMethod === 'dinheiro'
+        ? 'pago'
+        : nextPaymentReleased && current.paymentStatus === 'pendente'
+        ? 'aguardando'
+        : current.paymentStatus);
+
+    const updated: OrderRecord = {
+      ...current,
+      stage: nextStage,
+      currentSector: nextSector,
+      currentResponsible: nextOperator,
+      hasSeparated: nextHasSeparated,
+      hasConferred: nextHasConferred,
+      pendencyChecked: nextPendencyChecked,
+      requiresHumanIntervention: nextRequiresHuman,
+      humanInterventionResolved: nextHumanResolved,
+      paymentReleased: nextPaymentReleased,
+      paymentStatus: nextPaymentStatus,
+      paymentMethod: paymentMethod ?? current.paymentMethod,
+      pendingReason: nextPendingReason,
+      trackingCode: trackingCode || current.trackingCode,
+      updatedAt: addedEvents[addedEvents.length - 1].timestamp,
+      timeline: [...current.timeline, ...addedEvents],
+    };
+
+    ordersStore[idx] = updated;
+    syncOrderEventsIntoServerChat(updated, addedEvents);
+    res.json({
+      order: updated,
+      event: addedEvents[addedEvents.length - 1],
+      events: addedEvents,
+    });
+  };
+
+  app.post('/api/orders/:orderCode/transition', (req: Request, res: Response) =>
+    handleStageTransition(req, res)
+  );
+
+  app.post(
+    '/api/orders/:orderCode/run-prepayment-auto',
+    (req: Request, res: Response) => {
+      const code = normalizeOrderCode(String(req.params.orderCode));
+      const idx = ordersStore.findIndex(
+        (o) => o.orderCode.toLowerCase() === code.toLowerCase()
+      );
+      if (idx < 0) {
+        res.status(404).json({ error: `Pedido ${code} não encontrado.` });
+        return;
+      }
+      const current = ordersStore[idx];
+      if (
+        current.requiresHumanIntervention &&
+        !current.humanInterventionResolved
+      ) {
+        res.status(400).json({
+          error:
+            'Existe uma pendência aguardando intervenção humana do atendente antes de liberar o pagamento.',
+        });
+        return;
+      }
+
+      const baseTime = Date.now();
+      const added: OrderTimelineEvent[] = [];
+
+      if (!current.hasSeparated) {
+        added.push({
+          id: `evt-${baseTime}-sep`,
+          orderCode: current.orderCode,
+          stage: 'separar',
+          sector: 'Estoque · WMS',
+          operator: 'API Estoque (WMS)',
+          actorRole: 'estoque',
+          source: 'setor_api',
+          note: 'Peças localizadas e separadas no estoque.',
+          timestamp: new Date(baseTime).toISOString(),
+        });
+      }
+      if (!current.hasConferred) {
+        added.push({
+          id: `evt-${baseTime + 1}-conf`,
+          orderCode: current.orderCode,
+          stage: 'conferencia',
+          sector: 'Conferência · Balcão',
+          operator: 'API Conferência',
+          actorRole: 'conferencia',
+          source: 'setor_api',
+          note: 'Conferência de código, marca e quantidade aprovada.',
+          timestamp: new Date(baseTime + 20).toISOString(),
+        });
+      }
+      if (!current.pendencyChecked) {
+        added.push({
+          id: `evt-${baseTime + 2}-pend`,
+          orderCode: current.orderCode,
+          stage: 'pendencias',
+          sector: 'Pendências · Verificação',
+          operator: 'Sistema RotaPeças (Automático)',
+          actorRole: 'conferencia',
+          source: 'setor_api',
+          note: 'Verificação automática de pendências: nenhum problema identificado (sem intervenção humana).',
+          timestamp: new Date(baseTime + 40).toISOString(),
+        });
+      }
+      if (!current.paymentReleased) {
+        added.push({
+          id: `evt-${baseTime + 3}-pag`,
+          orderCode: current.orderCode,
+          stage: 'pagamento',
+          sector: 'Financeiro · Checkout',
+          operator: 'Sistema RotaPeças (Automático)',
+          actorRole: 'financeiro',
+          source: 'setor_api',
+          note:
+            current.paymentMethod === 'dinheiro'
+              ? 'Pré-pagamento validado. Pedido em Dinheiro liberado para despacho.'
+              : 'Pré-pagamento validado. Tela de pagamento liberada ao cliente no chat.',
+          timestamp: new Date(baseTime + 60).toISOString(),
+        });
+      }
+
+      const updated: OrderRecord = {
+        ...current,
+        stage: 'pagamento',
+        currentSector: 'Financeiro · Checkout',
+        currentResponsible: 'Sistema RotaPeças (Automático)',
+        hasSeparated: true,
+        hasConferred: true,
+        pendencyChecked: true,
+        requiresHumanIntervention: false,
+        paymentReleased: true,
+        paymentStatus:
+          current.paymentMethod === 'dinheiro' ? 'pago' : 'aguardando',
+        pendingReason: undefined,
+        updatedAt: new Date(baseTime + 60).toISOString(),
+        timeline: [...current.timeline, ...added],
+      };
+
+      ordersStore[idx] = updated;
+      syncOrderEventsIntoServerChat(updated, added);
+      res.json({ order: updated, events: added });
+    }
+  );
+
+  app.post('/api/webhooks/sector-event', (req: Request, res: Response) =>
+    handleStageTransition(req, res, 'setor_api')
+  );
+
+  app.post('/api/orders/reset', (_req: Request, res: Response) => {
+    ordersStore = createInitialOrders();
+    res.json({ orders: ordersStore });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Build not found.');
+      }
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`RotaPeças server listening on http://localhost:${port}`);
+  });
+}
+
+startServer();

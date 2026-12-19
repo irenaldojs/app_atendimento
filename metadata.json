@@ -1,0 +1,6 @@
+{
+  "name": "RotaPeças Chat",
+  "description": "Plataforma de atendimento inteligente para autopeças com múltiplos chats simultâneos, bot de pré-atendimento e persistência local.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

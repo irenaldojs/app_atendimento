@@ -1,0 +1,201 @@
+export type UserProfileType = 'b2c' | 'b2b' | 'anon' | 'attendant';
+
+export type EntryOrigin = 'whatsapp' | 'instagram' | 'facebook' | 'direto';
+
+export interface UserSession {
+  id: string;
+  uid: string;
+  name: string;
+  contact: string;
+  city?: string;
+  address?: string;
+  companyName?: string;
+  profileType: UserProfileType;
+  isAnonymous: boolean;
+  origin: EntryOrigin;
+  branch: string;
+  loggedInAt: string;
+}
+
+export interface Vehicle {
+  id: string;
+  plate?: string;
+  brand: string;
+  model: string;
+  year: string;
+  engine?: string;
+  notes?: string;
+}
+
+export type ChatCategory =
+  | 'orcamento'
+  | 'fechar_pedido'
+  | 'pedido'
+  | 'informacoes'
+  | 'cancelamento'
+  | 'geral';
+
+export type ChatStatus =
+  | 'bot'
+  | 'aguardando'
+  | 'em_atendimento'
+  | 'aguardando_pagamento'
+  | 'resolvido';
+
+export type BotStage =
+  | 'menu'
+  | 'choose_vehicle'
+  | 'new_vehicle_plate'
+  | 'describe_parts'
+  | 'order_code'
+  | 'cancel_reason'
+  | 'info_topic'
+  | 'human_handoff'
+  | 'checkout_address_confirm'
+  | 'checkout_new_address'
+  | 'checkout_payment_method'
+  | 'checkout_awaiting_payment';
+
+export type PaymentMethod = 'pix' | 'credito' | 'dinheiro';
+
+export type OrderStage =
+  | 'fechar_pedido'
+  | 'separar'
+  | 'conferencia'
+  | 'pendencias'
+  | 'pagamento'
+  | 'despacho'
+  | 'rota'
+  | 'entregue'
+  | 'cancelado';
+
+export type ActorRole =
+  | 'atendente'
+  | 'estoque'
+  | 'conferencia'
+  | 'financeiro'
+  | 'expedicao'
+  | 'motorista'
+  | 'cliente'
+  | 'api_externa';
+
+export type EventSource = 'chat_atendente' | 'setor_api' | 'cliente_chat';
+
+export interface OrderTimelineEvent {
+  id: string;
+  orderCode: string;
+  stage: OrderStage;
+  sector: string;
+  operator: string;
+  actorRole: ActorRole;
+  source: EventSource;
+  note?: string;
+  timestamp: string;
+}
+
+export interface OrderRecord {
+  orderCode: string;
+  chatId: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  quoteNumber?: string;
+  amount: number;
+  paymentMethod?: PaymentMethod;
+  paymentStatus: 'pendente' | 'aguardando' | 'pago';
+  stage: OrderStage;
+  currentSector: string;
+  currentResponsible: string;
+  hasSeparated: boolean;
+  hasConferred: boolean;
+  pendencyChecked: boolean;
+  requiresHumanIntervention: boolean;
+  humanInterventionResolved: boolean;
+  paymentReleased: boolean;
+  pendingReason?: string;
+  trackingCode?: string;
+  updatedAt: string;
+  createdAt: string;
+  timeline: OrderTimelineEvent[];
+}
+
+export interface QuoteItem {
+  code: string;
+  description: string;
+  brand: string;
+  qty: number;
+  unitPrice: number;
+}
+
+export interface QuoteCardData {
+  quoteNumber: string;
+  erpCode?: string;
+  validUntil: string;
+  status: 'pendente' | 'aprovado' | 'alteracao' | 'recusado';
+  items: QuoteItem[];
+  notes?: string;
+}
+
+export interface PaymentCardData {
+  orderCode: string;
+  method: 'pix' | 'credito';
+  amount: number;
+  status: 'aguardando' | 'pago' | 'expirado';
+  pixCode?: string;
+  installments?: number;
+  transactionId?: string;
+  paidAt?: string;
+  deliveryAddress?: string;
+}
+
+export interface QuickReplyOption {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export type MessageAuthor = 'client' | 'bot' | 'attendant' | 'system';
+
+export interface ChatMessage {
+  id: string;
+  chatId: string;
+  author: MessageAuthor;
+  authorName: string;
+  text: string;
+  timestamp: string;
+  quickReplies?: QuickReplyOption[];
+  quote?: QuoteCardData;
+  payment?: PaymentCardData;
+  attachmentLabel?: string;
+  orderEvent?: OrderTimelineEvent;
+}
+
+export interface ChatConversation {
+  id: string;
+  uid: string;
+  title: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerCity?: string;
+  customerAddress?: string;
+  deliveryAddress?: string;
+  paymentMethod?: PaymentMethod;
+  approvedQuoteTotal?: number;
+  approvedQuoteNumber?: string;
+  orderCode?: string;
+  orderStage?: OrderStage;
+  syncedOrderEventIds?: string[];
+  companyName?: string;
+  origin?: EntryOrigin;
+  category: ChatCategory;
+  status: ChatStatus;
+  branch: string;
+  vehicleId?: string;
+  vehicleLabel?: string;
+  botStage: BotStage;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+  assignedAttendant?: string;
+  messages: ChatMessage[];
+}

@@ -1,0 +1,170 @@
+import {
+  ChatConversation,
+  ChatMessage,
+  OrderRecord,
+  UserSession,
+  Vehicle,
+} from '../types/chat';
+
+export type TypingMap = Record<string, { authorName: string; expiresAt: number }>;
+
+export async function fetchChats(uid?: string): Promise<{
+  chats: ChatConversation[];
+  typing: TypingMap;
+}> {
+  try {
+    const url = uid
+      ? `/api/chats?uid=${encodeURIComponent(uid)}`
+      : '/api/chats';
+    const res = await fetch(url);
+    if (!res.ok) return { chats: [], typing: {} };
+    const data = (await res.json()) as {
+      chats?: ChatConversation[];
+      typing?: TypingMap;
+    };
+    return {
+      chats: Array.isArray(data.chats) ? data.chats : [],
+      typing: data.typing ?? {},
+    };
+  } catch {
+    return { chats: [], typing: {} };
+  }
+}
+
+export async function findOrCreateChat(
+  session: UserSession
+): Promise<{ chat: ChatConversation; created: boolean }> {
+  const res = await fetch('/api/chats/find-or-create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session }),
+  });
+  if (!res.ok) {
+    throw new Error('Falha ao abrir conversa no servidor.');
+  }
+  return (await res.json()) as { chat: ChatConversation; created: boolean };
+}
+
+export async function patchChat(
+  chatId: string,
+  patch: Partial<ChatConversation>
+): Promise<ChatConversation> {
+  const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    throw new Error('Falha ao atualizar conversa no servidor.');
+  }
+  const data = (await res.json()) as { chat: ChatConversation };
+  return data.chat;
+}
+
+export async function appendChatMessage(
+  chatId: string,
+  message: ChatMessage,
+  chatPatch?: Partial<ChatConversation>,
+  incrementUnread?: boolean
+): Promise<{ chat: ChatConversation; message: ChatMessage }> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/messages`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, chatPatch, incrementUnread }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error('Falha ao enviar mensagem ao servidor.');
+  }
+  return (await res.json()) as {
+    chat: ChatConversation;
+    message: ChatMessage;
+  };
+}
+
+export async function patchChatMessage(
+  chatId: string,
+  messageId: string,
+  messagePatch: Partial<ChatMessage>,
+  chatPatch?: Partial<ChatConversation>
+): Promise<{ chat: ChatConversation; message?: ChatMessage }> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messagePatch, chatPatch }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error('Falha ao atualizar mensagem no servidor.');
+  }
+  return (await res.json()) as {
+    chat: ChatConversation;
+    message?: ChatMessage;
+  };
+}
+
+export async function deleteChatOnServer(chatId: string): Promise<void> {
+  await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function resetAllServerData(): Promise<{
+  chats: ChatConversation[];
+  orders: OrderRecord[];
+}> {
+  const res = await fetch('/api/chats/reset', { method: 'POST' });
+  if (!res.ok) {
+    return { chats: [], orders: [] };
+  }
+  return (await res.json()) as {
+    chats: ChatConversation[];
+    orders: OrderRecord[];
+  };
+}
+
+export async function sendTypingStatus(
+  chatId: string,
+  authorName: string | null
+): Promise<void> {
+  try {
+    await fetch(`/api/chats/${encodeURIComponent(chatId)}/typing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authorName }),
+    });
+  } catch {
+    // ignore transient typing indicator errors
+  }
+}
+
+export async function fetchVehicles(uid: string): Promise<Vehicle[]> {
+  try {
+    const res = await fetch(`/api/vehicles/${encodeURIComponent(uid)}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { vehicles?: Vehicle[] };
+    return Array.isArray(data.vehicles) ? data.vehicles : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function addVehicleOnServer(
+  uid: string,
+  vehicle: Omit<Vehicle, 'id'>
+): Promise<Vehicle[]> {
+  const res = await fetch(`/api/vehicles/${encodeURIComponent(uid)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(vehicle),
+  });
+  if (!res.ok) {
+    throw new Error('Falha ao salvar veículo no servidor.');
+  }
+  const data = (await res.json()) as { vehicles: Vehicle[] };
+  return data.vehicles;
+}
