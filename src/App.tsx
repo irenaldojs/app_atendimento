@@ -85,26 +85,60 @@ export default function App() {
     return loadSession();
   });
 
+  const isEmployee = (s: UserSession | null) => s?.profileType === 'attendant';
+
+  useEffect(() => {
+    if (isEmployee(session)) {
+      if (viewMode !== 'attendant') {
+        setViewMode('attendant');
+      }
+      if (window.location.hash !== '#/atendente') {
+        window.history.replaceState(null, '', '#/atendente');
+      }
+    } else {
+      if (viewMode === 'attendant') {
+        setViewMode('client');
+      }
+      if (window.location.hash === '#/atendente') {
+        window.history.replaceState(null, '', '#/cliente');
+      }
+    }
+  }, [session, viewMode]);
+
   useEffect(() => {
     const handleHashChange = () => {
       if (window.location.hash === '#/atendente') {
-        setViewMode('attendant');
+        if (isEmployee(session)) {
+          setViewMode('attendant');
+        } else {
+          setViewMode('client');
+          window.history.replaceState(null, '', '#/cliente');
+        }
       } else if (window.location.hash === '#/cliente') {
         setViewMode('client');
       }
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [session]);
 
   const handleStartSession = (newSession: UserSession) => {
     saveSession(newSession);
     setSession(newSession);
+    if (isEmployee(newSession)) {
+      setViewMode('attendant');
+      window.history.replaceState(null, '', '#/atendente');
+    } else {
+      setViewMode('client');
+      window.history.replaceState(null, '', '#/cliente');
+    }
   };
 
   const handleLogout = () => {
     clearSession();
     setSession(null);
+    setViewMode('client');
+    window.history.replaceState(null, '', '#/cliente');
   };
 
   const handleSimulateOriginLink = (origin: EntryOrigin) => {
@@ -138,6 +172,7 @@ export default function App() {
           setViewMode('client');
           window.history.replaceState(null, '', '#/cliente');
         }}
+        onLogout={handleLogout}
       />
     );
   }

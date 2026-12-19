@@ -167,6 +167,8 @@ export interface ChatMessage {
   quote?: QuoteCardData;
   payment?: PaymentCardData;
   attachmentLabel?: string;
+  audioUrl?: string;
+  imageUrl?: string;
   orderEvent?: OrderTimelineEvent;
 }
 

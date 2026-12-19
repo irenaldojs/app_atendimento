@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Building2, MapPin, Phone, User, X } from 'lucide-react';
+import { Building2, Headset, MapPin, Phone, User, X } from 'lucide-react';
 import {
   BRANCHES,
   formatPhoneDisplay,
@@ -79,7 +79,21 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
     });
   };
 
-  const handleQuickPreset = (preset: 'b2c' | 'b2b') => {
+  const handleQuickPreset = (preset: 'b2c' | 'b2b' | 'attendant') => {
+    if (preset === 'attendant') {
+      onConfirmLogin({
+        id: 'uid_atendente',
+        uid: 'uid_atendente',
+        name: 'Atendente',
+        contact: 'atendente',
+        profileType: 'attendant',
+        isAnonymous: false,
+        origin: 'direto',
+        branch: BRANCHES[0],
+        loggedInAt: new Date().toISOString(),
+      });
+      return;
+    }
     if (preset === 'b2c') {
       const uid = generateUidFromPhone('11987654321');
       onConfirmLogin({
@@ -334,6 +348,14 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
                 className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-800 cursor-pointer"
               >
                 Oficina Alfa · Campinas
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickPreset('attendant')}
+                className="col-span-2 min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg text-amber-900 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Headset className="w-3.5 h-3.5" />
+                <span>Atendente (Funcionário) → #atendente</span>
               </button>
             </div>
           </div>

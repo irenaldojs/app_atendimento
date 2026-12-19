@@ -1,8 +1,22 @@
-import 'dotenv/config';
+import { MAX_IMAGE_BYTES, MEDIA_TTL_MS } from './src/shared/mediaLimits';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import {
+  authenticateUser,
+  cleanupExpiredMedia,
+  deleteChatFromDb,
+  getDbPath,
+  getMediaRecord,
+  getUploadsDir,
+  initDatabase,
+  listUsers,
+  loadChatsFromDb,
+  resetChatsInDb,
+  saveChatToDb,
+  saveMediaRecord,
+} from './db';
 
 type OrderStage =
   | 'fechar_pedido'
@@ -109,6 +123,8 @@ interface ChatMessageRecord {
     deliveryAddress?: string;
   };
   attachmentLabel?: string;
+  audioUrl?: string;
+  imageUrl?: string;
   orderEvent?: OrderTimelineEvent;
 }
 
@@ -548,8 +564,9 @@ function createInitialChats(): ChatConversationRecord[] {
   ];
 }
 
+initDatabase();
 let ordersStore: OrderRecord[] = createInitialOrders();
-let chatsStore: ChatConversationRecord[] = createInitialChats();
+let chatsStore: ChatConversationRecord[] = loadChatsFromDb(createInitialChats);
 let vehiclesStore: Record<string, VehicleRecord[]> = createInitialVehicles();
 let typingStore: Record<string, { authorName: string; expiresAt: number }> = {};
 
@@ -714,6 +731,7 @@ function syncOrderEventsIntoServerChat(
     updatedAt: order.updatedAt,
     messages,
   };
+  saveChatToDb(chatsStore[chatIdx]);
 }
 
 async function startServer() {
@@ -725,10 +743,168 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
-      storage: 'server_memory',
+      storage: 'sqlite',
+      dbPath: getDbPath(),
       chatsCount: chatsStore.length,
       ordersCount: ordersStore.length,
     });
+  });
+
+  // ==========================================================
+  // AUTH (SQLite users table)
+  // ==========================================================
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const body = req.body as { username?: string; password?: string };
+    if (!body?.username || !body?.password) {
+      res.status(400).json({ error: 'username e password são obrigatórios.' });
+      return;
+    }
+    const user = authenticateUser(body.username, body.password);
+    if (!user) {
+      res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+      return;
+    }
+    res.json({ user });
+  });
+
+  app.get('/api/auth/users', (_req: Request, res: Response) => {
+    res.json({ users: listUsers() });
+  });
+
+  // ==========================================================
+  // TEMPORARY AUDIO MEDIA (Disk + SQLite 24h TTL)
+  // ==========================================================
+  setInterval(() => {
+    cleanupExpiredMedia();
+  }, 60 * 1000);
+
+  app.post(
+    '/api/chats/:chatId/audio',
+    express.raw({
+      type: ['audio/*', 'application/octet-stream'],
+      limit: '10mb',
+    }),
+    (req: Request, res: Response) => {
+      const chatId = decodeURIComponent(String(req.params.chatId));
+      const buffer = req.body as Buffer;
+      if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        res.status(400).json({ error: 'Áudio vazio ou formato inválido.' });
+        return;
+      }
+
+      const rawMime =
+        (typeof req.headers['x-mime-type'] === 'string' &&
+          req.headers['x-mime-type']) ||
+        (typeof req.headers['content-type'] === 'string' &&
+          req.headers['content-type'].split(';')[0]) ||
+        'audio/webm';
+
+      const ext = rawMime.includes('mp4')
+        ? 'm4a'
+        : rawMime.includes('ogg')
+        ? 'ogg'
+        : rawMime.includes('mpeg')
+        ? 'mp3'
+        : rawMime.includes('wav')
+        ? 'wav'
+        : 'webm';
+
+      const id = `aud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const filePath = path.join(getUploadsDir(), `${id}.${ext}`);
+      fs.writeFileSync(filePath, buffer);
+
+      const now = Date.now();
+      const createdAt = new Date(now).toISOString();
+      const expiresAt = new Date(now + MEDIA_TTL_MS).toISOString();
+
+      saveMediaRecord({
+        id,
+        chatId,
+        filePath,
+        mimeType: rawMime,
+        sizeBytes: buffer.length,
+        expiresAt,
+        createdAt,
+      });
+
+      res.status(201).json({
+        id,
+        url: `/api/media/${id}`,
+        mimeType: rawMime,
+        sizeBytes: buffer.length,
+        expiresAt,
+      });
+    }
+  );
+
+  app.post(
+    '/api/chats/:chatId/image',
+    express.raw({
+      type: ['image/*', 'application/octet-stream'],
+      limit: MAX_IMAGE_BYTES,
+    }),
+    (req: Request, res: Response) => {
+      const chatId = decodeURIComponent(String(req.params.chatId));
+      const buffer = req.body as Buffer;
+      if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        res.status(400).json({ error: 'Imagem vazia ou formato inválido.' });
+        return;
+      }
+
+      const rawMime =
+        (typeof req.headers['x-mime-type'] === 'string' &&
+          req.headers['x-mime-type']) ||
+        (typeof req.headers['content-type'] === 'string' &&
+          req.headers['content-type'].split(';')[0]) ||
+        'image/jpeg';
+
+      const ext = rawMime.includes('png')
+        ? 'png'
+        : rawMime.includes('webp')
+        ? 'webp'
+        : rawMime.includes('gif')
+        ? 'gif'
+        : 'jpg';
+
+      const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const filePath = path.join(getUploadsDir(), `${id}.${ext}`);
+      fs.writeFileSync(filePath, buffer);
+
+      const now = Date.now();
+      const createdAt = new Date(now).toISOString();
+      const expiresAt = new Date(now + MEDIA_TTL_MS).toISOString();
+
+      saveMediaRecord({
+        id,
+        chatId,
+        filePath,
+        mimeType: rawMime,
+        sizeBytes: buffer.length,
+        expiresAt,
+        createdAt,
+      });
+
+      res.status(201).json({
+        id,
+        url: `/api/media/${id}`,
+        mimeType: rawMime,
+        sizeBytes: buffer.length,
+        expiresAt,
+      });
+    }
+  );
+
+  app.get('/api/media/:id', (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id));
+    const record = getMediaRecord(id);
+    if (!record || !fs.existsSync(record.filePath)) {
+      res.status(404).json({ error: 'Mídia não encontrada ou expirada (24h).' });
+      return;
+    }
+    res.setHeader('Content-Type', record.mimeType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.sendFile(record.filePath);
   });
 
   // ==========================================================
@@ -780,6 +956,7 @@ async function startServer() {
         companyName: session.companyName || existing.companyName,
       };
       chatsStore[existingIndex] = updated;
+      saveChatToDb(updated);
       res.json({ chat: updated, created: false });
       return;
     }
@@ -835,6 +1012,7 @@ async function startServer() {
     };
 
     chatsStore = [created, ...chatsStore];
+    saveChatToDb(created);
     res.status(201).json({ chat: created, created: true });
   });
 
@@ -855,6 +1033,7 @@ async function startServer() {
       updatedAt: patch.updatedAt || current.updatedAt,
     };
     chatsStore[idx] = updated;
+    saveChatToDb(updated);
     res.json({ chat: updated });
   });
 
@@ -895,6 +1074,7 @@ async function startServer() {
     };
 
     chatsStore[idx] = updated;
+    saveChatToDb(updated);
     delete typingStore[chatId];
     res.status(201).json({ chat: updated, message: body.message });
   });
@@ -937,6 +1117,7 @@ async function startServer() {
         updatedAt: patch.updatedAt || new Date().toISOString(),
       };
       chatsStore[idx] = updated;
+      saveChatToDb(updated);
       res.json({ chat: updated, message: updatedMessage });
     }
   );
@@ -958,12 +1139,14 @@ async function startServer() {
   app.delete('/api/chats/:chatId', (req: Request, res: Response) => {
     const chatId = decodeURIComponent(String(req.params.chatId));
     chatsStore = chatsStore.filter((c) => c.id !== chatId);
+    deleteChatFromDb(chatId);
     delete typingStore[chatId];
     res.json({ ok: true });
   });
 
   app.post('/api/chats/reset', (_req: Request, res: Response) => {
     chatsStore = createInitialChats();
+    resetChatsInDb(chatsStore);
     ordersStore = createInitialOrders();
     vehiclesStore = createInitialVehicles();
     typingStore = {};

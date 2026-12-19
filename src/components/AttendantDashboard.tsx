@@ -1,3 +1,4 @@
+import { ChatImage } from './ChatImage';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -7,6 +8,7 @@ import {
   FileSpreadsheet,
   HelpCircle,
   Info,
+  LogOut,
   MessageSquare,
   MessageSquareText,
   Search,
@@ -52,6 +54,7 @@ import { QuoteCard } from './QuoteCard';
 
 interface AttendantDashboardProps {
   onBackToClient: () => void;
+  onLogout: () => void;
 }
 
 const ATTENDANT_SESSION: UserSession = {
@@ -186,6 +189,7 @@ function formatDayLabel(iso: string): string {
 
 export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   onBackToClient,
+  onLogout,
 }) => {
   const [chats, setChats] = useState<ChatConversation[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -792,7 +796,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   };
 
   return (
-    <div className="h-screen flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
+    <div className="h-dvh flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
       {/* Attendant Topbar */}
       <header className="h-14 sm:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
@@ -812,14 +816,27 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           <span>{ATTENDANT_SESSION.branch}</span>
         </div>
 
-        <button
-          type="button"
-          onClick={onBackToClient}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
-        >
-          <MessageSquareText className="w-4 h-4" />
-          <span>Tela do Cliente</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onBackToClient}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+          >
+            <MessageSquareText className="w-4 h-4" />
+            <span className="hidden sm:inline">Tela do Cliente</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Sair da conta de atendente"
+            aria-label="Sair"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sair</span>
+          </button>
+        </div>
       </header>
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1125,7 +1142,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                               : 'bg-white border border-slate-200 text-slate-900 rounded-bl-sm shadow-xs'
                           }`}
                         >
-                          {msg.attachmentLabel && (
+                          {msg.attachmentLabel && !msg.audioUrl && !msg.imageUrl && (
                             <div
                               className={`mb-2 px-2.5 py-1.5 rounded-lg text-xs font-mono ${
                                 isAttendant
@@ -1134,6 +1151,27 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                               }`}
                             >
                               Anexo: {msg.attachmentLabel}
+                            </div>
+                          )}
+                          {msg.imageUrl && (
+                            <ChatImage key={msg.imageUrl} url={msg.imageUrl} label={msg.attachmentLabel} />
+                          )}
+                          {msg.imageUrl && <div className="mb-2 text-[10px] opacity-75">Imagem temporária (expira em 24h)</div>}
+                          {msg.audioUrl && (
+                            <div className="mb-2">
+                              <audio
+                                controls
+                                preload="none"
+                                src={msg.audioUrl}
+                                className="h-9 max-w-[250px]"
+                              />
+                              <div
+                                className={`text-[10px] mt-0.5 ${
+                                  isAttendant ? 'text-slate-300' : 'text-slate-400'
+                                }`}
+                              >
+                                Áudio temporário (expira em 24h)
+                              </div>
                             </div>
                           )}
 

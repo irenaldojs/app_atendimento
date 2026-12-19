@@ -1,3 +1,5 @@
+import { BrowserCamera } from './BrowserCamera';
+import { ChatImage } from './ChatImage';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -13,10 +15,12 @@ import {
   LogOut,
   MapPin,
   Mic,
+  Paperclip,
   Phone,
   Plus,
   Send,
   ShoppingBag,
+  Square,
   Truck,
   X,
 } from 'lucide-react';
@@ -55,6 +59,8 @@ import {
   UserSession,
   Vehicle,
 } from '../types/chat';
+import { compressImageToMax1MB } from '../services/imageOptimization';
+import { MAX_IMAGE_BYTES } from '../shared/mediaLimits';
 import { ClientLoginModal } from './ClientLoginModal';
 import { OrderChatCard } from './OrderChatCard';
 import { PaymentCard } from './PaymentCard';
@@ -156,9 +162,19 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const [newBrand, setNewBrand] = useState('');
   const [newModel, setNewModel] = useState('');
   const [newYear, setNewYear] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [mediaNotice, setMediaNotice] = useState('');
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [showBrowserCamera, setShowBrowserCamera] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const routeMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
   const timersRef = useRef<number[]>([]);
   const typingPingRef = useRef<number>(0);
   const activeChatIdRef = useRef<string | null>(null);
@@ -369,12 +385,14 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const sendMessage = async (
     text: string,
     attachmentLabel?: string,
-    chatOverride?: ChatConversation
+    chatOverride?: ChatConversation,
+    audioUrl?: string,
+    imageUrl?: string
   ) => {
     const targetChat = chatOverride ?? activeChat;
     if (!session || !targetChat) return;
     const clean = text.trim();
-    if (!clean && !attachmentLabel) return;
+    if (!clean && !attachmentLabel && !audioUrl && !imageUrl) return;
 
     const now = new Date().toISOString();
     const senderLabel = session.isAnonymous
@@ -388,6 +406,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       authorName: senderLabel,
       text: clean || `Anexo enviado: ${attachmentLabel}`,
       attachmentLabel,
+      audioUrl,
+      imageUrl,
       timestamp: now,
     };
 
@@ -408,7 +428,12 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       );
       setActiveChat(saved.chat);
     } catch {
-      // keep optimistic UI
+      if (imageUrl || audioUrl) {
+        setActiveChat(targetChat);
+        setMediaNotice('A mídia foi enviada, mas não foi possível registrar a mensagem. Tente novamente.');
+        return;
+      }
+      // Keep optimistic UI for text messages.
     }
 
     // If the conversation is already handed off to a REAL attendant and the user
@@ -631,18 +656,164 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     }
   };
 
-  const handleSimulatedAttachment = (type: 'photo' | 'audio') => {
-    if (type === 'photo') {
-      void sendMessage(
-        'Enviei a foto da etiqueta da peça para conferência.',
-        'foto_etiqueta_peca.jpg (284 KB)'
-      );
-    } else {
-      void sendMessage(
-        'Enviei um áudio explicando o que preciso.',
-        'audio_solicitacao_014s.ogg'
-      );
+  const stopAudioRecording = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
     }
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  };
+
+  const handleToggleAudioRecording = async () => {
+    if (isRecording) {
+      stopAudioRecording();
+      return;
+    }
+    if (!activeChat) return;
+    setMediaNotice('');
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setMediaNotice('A gravação de áudio não está disponível neste navegador.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+        ? 'audio/mp4'
+        : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      recordChunksRef.current = [];
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        recordChunksRef.current = [];
+        if (blob.size === 0 || !activeChatIdRef.current) return;
+
+        try {
+          const res = await fetch(
+            `/api/chats/${encodeURIComponent(activeChatIdRef.current)}/audio`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Mime-Type': mimeType.split(';')[0],
+              },
+              body: blob,
+            }
+          );
+          if (!res.ok) throw new Error('upload_failed');
+          const data = (await res.json()) as {
+            url: string;
+            sizeBytes: number;
+          };
+          const kb = Math.max(1, Math.round(data.sizeBytes / 1024));
+          void sendMessage(
+            'Áudio enviado (disponível por 24h).',
+            `audio_${kb}KB`,
+            undefined,
+            data.url
+          );
+        } catch {
+          setMediaNotice('Não foi possível enviar o áudio. Tente gravar novamente.');
+        }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setMediaNotice('Não foi possível acessar o microfone. Verifique a permissão de gravação.');
+    }
+  };
+
+  const handleSelectedFile = async (file: File, source: 'file' | 'camera') => {
+    if (!activeChatIdRef.current) return;
+    setMediaNotice('');
+    const chatId = activeChatIdRef.current;
+    const text =
+      source === 'camera'
+        ? 'Enviei uma foto tirada pela câmera.'
+        : 'Enviei um arquivo para análise.';
+
+    const isImage = file.type.startsWith('image/') ||
+      (!file.type && /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name));
+    if (isImage) {
+      setIsUploadingImage(true);
+      try {
+        const optimized = await compressImageToMax1MB(file);
+        if (optimized.size === 0 || optimized.size > MAX_IMAGE_BYTES) {
+          throw new Error('image_too_large');
+        }
+        const optKB = Math.max(1, Math.round(optimized.size / 1024));
+        const res = await fetch(
+          `/api/chats/${encodeURIComponent(chatId)}/image`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Mime-Type': optimized.type || 'image/webp',
+            },
+            body: optimized,
+          }
+        );
+        if (!res.ok) throw new Error('upload_failed');
+        const data = (await res.json()) as { url: string };
+        void sendMessage(
+          text,
+          `${file.name.replace(/\.[^.]+$/, '')}.${optimized.type.includes('webp') ? 'webp' : 'jpg'} (${optKB} KB)`,
+          undefined,
+          undefined,
+          data.url
+        );
+        return;
+      } catch (error) {
+        setMediaNotice(
+          error instanceof Error && error.message === 'upload_failed'
+            ? 'Não foi possível enviar a foto. Verifique a conexão e tente novamente.'
+            : 'Não foi possível preparar a foto. Tente uma foto em JPG ou PNG.'
+        );
+      } finally {
+        setIsUploadingImage(false);
+      }
+      return;
+    }
+    const sizeKB = Math.max(1, Math.round(file.size / 1024));
+    const sizeLabel =
+      sizeKB >= 1024 ? `${(sizeKB / 1024).toFixed(1)} MB` : `${sizeKB} KB`;
+    void sendMessage(text, `${file.name} (${sizeLabel})`);
+  };
+
+  const handleFileSelected = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    source: 'file' | 'camera'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) void handleSelectedFile(file, source);
   };
 
   const handleQuoteAction = async (
@@ -890,7 +1061,21 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   }
 
   return (
-    <div className="h-screen flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
+    <div className="h-dvh flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
+      {showBrowserCamera && (
+        <BrowserCamera
+          onClose={() => setShowBrowserCamera(false)}
+          onNativeCamera={() => {
+            setShowBrowserCamera(false);
+            cameraInputRef.current?.click();
+          }}
+          onCapture={(file) => {
+            setShowBrowserCamera(false);
+            void handleSelectedFile(file, 'camera');
+          }}
+        />
+      )}
+
       {/* Simple Topbar: Logo + Route Options + Login / Logged User Info + Attendant Access */}
       <header className="h-14 sm:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
@@ -1045,15 +1230,6 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onOpenAttendant}
-            title="Abrir tela separada do atendente"
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 text-xs font-medium rounded-lg transition-colors min-h-[40px] shrink-0 cursor-pointer"
-          >
-            <Headset className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Atendente</span>
-          </button>
         </div>
       </header>
 
@@ -1234,7 +1410,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                             : 'bg-white border border-slate-200 text-slate-900 rounded-bl-sm shadow-xs'
                         }`}
                       >
-                        {msg.attachmentLabel && (
+                        {msg.attachmentLabel && !msg.audioUrl && !msg.imageUrl && (
                           <div
                             className={`mb-2 px-2.5 py-1.5 rounded-lg text-xs font-mono ${
                               isClient
@@ -1243,6 +1419,27 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                             }`}
                           >
                             Anexo: {msg.attachmentLabel}
+                          </div>
+                        )}
+                        {msg.imageUrl && (
+                          <ChatImage key={msg.imageUrl} url={msg.imageUrl} label={msg.attachmentLabel} />
+                        )}
+                        {msg.imageUrl && <div className="mb-2 text-[10px] opacity-75">Imagem temporária (expira em 24h)</div>}
+                        {msg.audioUrl && (
+                          <div className="mb-2">
+                            <audio
+                              controls
+                              preload="none"
+                              src={msg.audioUrl}
+                              className="h-9 max-w-[230px]"
+                            />
+                            <div
+                              className={`text-[10px] mt-0.5 ${
+                                isClient ? 'text-slate-300' : 'text-slate-400'
+                              }`}
+                            >
+                              Áudio temporário (expira em 24h)
+                            </div>
                           </div>
                         )}
 
@@ -1389,50 +1586,110 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               </button>
             </div>
 
-            {/* Clean Single-Chat Composer */}
+            {/* WhatsApp-style Composer */}
             <form
               onSubmit={handleComposerSubmit}
-              className="bg-white border-t border-slate-200 p-3 sm:p-4 shrink-0"
+              className="bg-slate-100/90 border-t border-slate-200 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-3 sm:py-2.5 shrink-0"
             >
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSimulatedAttachment('photo')}
-                  title="Enviar foto da peça ou documento"
-                  aria-label="Enviar foto"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSimulatedAttachment('audio')}
-                  title="Enviar áudio"
-                  aria-label="Enviar áudio"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
-                >
-                  <Mic className="w-4 h-4" />
-                </button>
+              <input
+                ref={fileInputRef}
+                disabled={isUploadingImage}
+                type="file"
+                accept="image/*,application/pdf"
+                onChange={(e) => handleFileSelected(e, 'file')}
+                className="hidden"
+                aria-hidden="true"
+              />
+              <input
+                ref={cameraInputRef}
+                disabled={isUploadingImage}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(e) => handleFileSelected(e, 'camera')}
+                className="hidden"
+                aria-hidden="true"
+              />
 
-                <textarea
-                  rows={1}
-                  value={draftText}
-                  onChange={(e) => handleComposerChange(e.target.value)}
-                  onKeyDown={handleComposerKeyDown}
-                  placeholder="Digite sua mensagem..."
-                  className="flex-1 h-11 py-2.5 px-3.5 text-sm leading-5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
-                />
+              {mediaNotice && (
+                <div role="alert" className="mb-2 text-sm text-rose-700">{mediaNotice}</div>
+              )}
+              {isUploadingImage && (
+                <div role="status" className="mb-2 text-sm text-slate-600">Preparando e enviando imagem…</div>
+              )}
+              <div className="flex items-end gap-2">
+                <div className="flex-1 flex items-center bg-white border border-slate-200 rounded-full shadow-xs px-2 min-h-[46px] focus-within:ring-2 focus-within:ring-slate-900/20 focus-within:border-slate-400 transition-shadow">
+                  <textarea
+                    rows={1}
+                    value={draftText}
+                    onChange={(e) => handleComposerChange(e.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder="Mensagem"
+                    className="flex-1 min-w-0 h-11 py-2.5 px-3 text-[15px] leading-6 bg-transparent border-0 text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none"
+                  />
 
-                <button
-                  type="submit"
-                  disabled={!draftText.trim()}
-                  aria-label="Enviar mensagem"
-                  className="min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <Send className="w-4 h-4" />
-                  <span className="hidden sm:inline">Enviar</span>
-                </button>
+                  <button
+                    type="button"
+                    disabled={isUploadingImage}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Anexar foto ou documento"
+                    aria-label="Anexar arquivo"
+                    className="h-10 w-9 flex items-center justify-center rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
+                  >
+                    <Paperclip className="w-5 h-5" />
+                  </button>
+
+                  {!draftText.trim() && (
+                    <button
+                      type="button"
+                      disabled={isUploadingImage}
+                      onClick={() => setShowBrowserCamera(true)}
+                      title="Tirar foto com a câmera"
+                      aria-label="Abrir câmera"
+                      className="h-10 w-9 flex items-center justify-center rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Camera className="w-5 h-5" />
+                    </button>
+                  )}
+                </div>
+
+                {draftText.trim() ? (
+                  <button
+                    type="submit"
+                    aria-label="Enviar mensagem"
+                    className="h-[46px] w-[46px] bg-slate-900 hover:bg-slate-800 active:scale-95 text-white rounded-full transition-all flex items-center justify-center shrink-0 shadow-xs cursor-pointer"
+                  >
+                    <Send className="w-5 h-5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAudioRecording()}
+                    title={isRecording ? 'Parar e enviar áudio' : 'Gravar áudio (24h)'}
+                    aria-label={isRecording ? 'Parar e enviar áudio' : 'Gravar áudio'}
+                    className={`h-[46px] w-[46px] active:scale-95 text-white rounded-full transition-all flex items-center justify-center shrink-0 shadow-xs cursor-pointer ${
+                      isRecording
+                        ? 'bg-rose-600 hover:bg-rose-700 animate-pulse'
+                        : 'bg-slate-900 hover:bg-slate-800'
+                    }`}
+                  >
+                    {isRecording ? (
+                      <Square className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Mic className="w-5 h-5" />
+                    )}
+                  </button>
+                )}
               </div>
+              {isRecording && (
+                <div className="mt-1.5 px-2 flex items-center gap-2 text-[11px] font-medium text-rose-600">
+                  <span className="w-2 h-2 rounded-full bg-rose-600 animate-pulse" />
+                  <span>
+                    Gravando áudio... {Math.floor(recordingSeconds / 60)}:
+                    {String(recordingSeconds % 60).padStart(2, '0')} · toque no botão vermelho para enviar
+                  </span>
+                </div>
+              )}
             </form>
           </div>
         )}
