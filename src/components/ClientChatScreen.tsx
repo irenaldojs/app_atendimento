@@ -36,11 +36,13 @@ import {
   fetchChats,
   fetchVehicles,
   findOrCreateChat,
+  patchChat,
   patchChatMessage,
   sendTypingStatus,
 } from '../services/chatsApi';
 import {
   createOrder,
+  findOrderCardMessageId,
   fetchOrders,
   transitionOrder,
 } from '../services/ordersApi';
@@ -130,6 +132,8 @@ const EXPLICIT_ROUTE_KEYWORDS = new Set([
   'status pedido',
   'cancelar pedido',
   'cancelar um pedido',
+  'cancelar/devolução',
+  'cancelar/devolucao',
   'dúvidas',
   'duvidas',
   'ajuda',
@@ -218,6 +222,14 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         (a, b) =>
           new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
       );
+
+  const getCustomerOrders = (allOrders: OrderRecord[], chat: ChatConversation) =>
+    allOrders.filter((order) =>
+      order.chatId === chat.id ||
+      (normalizePhone(order.customerPhone).length >= 8 &&
+        normalizePhone(order.customerPhone) === normalizePhone(chat.customerPhone || '')) ||
+      (chat.orderCode && order.orderCode.toLowerCase() === chat.orderCode.toLowerCase())
+    );
 
   const refreshFromServer = async () => {
     const [chatRes, fetchedOrders] = await Promise.all([
@@ -387,7 +399,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     attachmentLabel?: string,
     chatOverride?: ChatConversation,
     audioUrl?: string,
-    imageUrl?: string
+    imageUrl?: string,
+    command?: string
   ) => {
     const targetChat = chatOverride ?? activeChat;
     if (!session || !targetChat) return;
@@ -445,22 +458,51 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       return;
     }
 
-    const targetOrders = getOrdersForChat(orders, optimisticChat);
+    const targetOrders = getCustomerOrders(orders, optimisticChat);
     const reply = generateSimulatedReply(
       optimisticChat,
-      clean || attachmentLabel || '',
+      command || clean || attachmentLabel || '',
       session,
       vehicles,
       targetOrders
     );
 
-    setBotTypingAuthor(reply.botMessage.authorName);
+    let selectedVehicleId = reply.nextVehicleId;
+    if (reply.nextNewVehicle) {
+      try {
+        const savedVehicles = await addVehicleOnServer(session.uid, reply.nextNewVehicle);
+        setVehicles(savedVehicles);
+        selectedVehicleId = savedVehicles[0]?.id;
+      } catch {
+        setMediaNotice('Não foi possível salvar o veículo. Tente informar os dados novamente.');
+        return;
+      }
+    }
+
+    const replyMessage = reply.botMessage;
+    if (!replyMessage) {
+      setBotTypingAuthor(null);
+      try {
+        const queued = await patchChat(targetChat.id, {
+          category: reply.nextCategory ?? targetChat.category,
+          status: reply.nextStatus ?? targetChat.status,
+          botStage: reply.nextStage,
+          title: reply.nextTitle ?? targetChat.title,
+        });
+        setActiveChat(queued);
+      } catch {
+        setMediaNotice('Não foi possível encaminhar a solicitação ao atendente. Tente novamente.');
+      }
+      return;
+    }
+
+    setBotTypingAuthor(replyMessage.authorName);
 
     const delay = 850 + Math.floor(Math.random() * 450);
     const timerId = window.setTimeout(async () => {
       const replyNow = new Date().toISOString();
       const botMsg: ChatMessage = {
-        ...reply.botMessage,
+        ...replyMessage,
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: replyNow,
       };
@@ -470,7 +512,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         category: reply.nextCategory ?? targetChat.category,
         status: reply.nextStatus ?? targetChat.status,
         botStage: reply.nextStage,
-        vehicleId: reply.nextVehicleId ?? targetChat.vehicleId,
+        vehicleId: selectedVehicleId ?? targetChat.vehicleId,
+        flowSelection: reply.nextSelection ?? targetChat.flowSelection,
         vehicleLabel: reply.nextVehicleLabel ?? targetChat.vehicleLabel,
         assignedAttendant:
           reply.nextAttendant ?? targetChat.assignedAttendant,
@@ -564,7 +607,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     novo_orcamento: 'Novo orçamento',
     efetuar_pedido: 'Efetuar pedido',
     status_pedido: 'Status do pedido',
-    cancelar_pedido: 'Cancelar pedido',
+    cancelar_pedido: 'Cancelar/Devolução',
     duvidas: 'Dúvidas',
   };
 
@@ -593,7 +636,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     };
     setActiveChat(updatedWithClient);
 
-    const targetOrders = getOrdersForChat(orders, updatedWithClient);
+    const targetOrders = getCustomerOrders(orders, updatedWithClient);
     const reply = buildRouteReply(
       route,
       updatedWithClient,
@@ -602,23 +645,29 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       targetOrders
     );
 
-    const replyNow = new Date(Date.now() + 20).toISOString();
-    const botMsg: ChatMessage = {
-      ...reply.botMessage,
-      id: `msg-${Date.now() + 1}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: replyNow,
-    };
-
     try {
-      await appendChatMessage(activeChat.id, clientMsg, undefined, true);
-      const savedBot = await appendChatMessage(activeChat.id, botMsg, {
+      const savedClient = await appendChatMessage(activeChat.id, clientMsg, undefined, true);
+      const patch: Partial<ChatConversation> = {
         category: reply.nextCategory ?? activeChat.category,
         status: reply.nextStatus ?? activeChat.status,
         botStage: reply.nextStage,
-      });
-      setActiveChat(savedBot.chat);
+        title: reply.nextTitle ?? activeChat.title,
+        flowSelection: reply.nextSelection ?? activeChat.flowSelection,
+      };
+      if (!reply.botMessage) {
+        const queued = await patchChat(activeChat.id, patch);
+        setActiveChat(queued);
+      } else {
+        const botMsg: ChatMessage = {
+          ...reply.botMessage,
+          id: `msg-${Date.now() + 1}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date(Date.now() + 20).toISOString(),
+        };
+        const savedBot = await appendChatMessage(savedClient.chat.id, botMsg, patch);
+        setActiveChat(savedBot.chat);
+      }
     } catch {
-      // keep optimistic UI
+      setMediaNotice('Não foi possível atualizar o atendimento. Tente novamente.');
     }
     setBotTypingAuthor(null);
   };
@@ -1038,18 +1087,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
   if (activeChat && chatOrders.length > 0) {
     for (const ord of chatOrders) {
-      let anchorMsgId: string | null = null;
-      for (let i = activeChat.messages.length - 1; i >= 0; i--) {
-        const m = activeChat.messages[i];
-        if (
-          m.orderEvent?.orderCode.toLowerCase() === ord.orderCode.toLowerCase() ||
-          m.payment?.orderCode.toLowerCase() === ord.orderCode.toLowerCase() ||
-          m.text.toLowerCase().includes(ord.orderCode.toLowerCase())
-        ) {
-          anchorMsgId = m.id;
-          break;
-        }
-      }
+      const anchorMsgId = findOrderCardMessageId(activeChat.messages, ord.orderCode);
       if (anchorMsgId) {
         const list = orderCardsByMessageId.get(anchorMsgId) ?? [];
         list.push(ord);
@@ -1157,7 +1195,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                     className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-rose-50 flex items-center gap-2.5 cursor-pointer"
                   >
                     <Ban className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>Cancelar pedido</span>
+                    <span>Cancelar/Devolução</span>
                   </button>
                   <div className="my-1 border-t border-slate-100" />
                   <button
@@ -1468,6 +1506,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                         {orderCardsForMsg.map((ord) => (
                           <OrderChatCard
                             key={ord.orderCode}
+                            mode="client"
                             order={ord}
                             onOrderUpdated={(u) => void handleOrderUpdated(u)}
                           />
@@ -1501,7 +1540,11 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                                     void handleQuoteAction(qMsgId, 'aprovado');
                                     return;
                                   }
-                                  void sendMessage(qr.value);
+                                  if (qr.value.startsWith('__FLOW__:')) {
+                                    void sendMessage(qr.label, undefined, undefined, undefined, undefined, qr.value);
+                                  } else {
+                                    void sendMessage(qr.value);
+                                  }
                                 }}
                                 className="min-h-[40px] px-3.5 py-2 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-400 text-slate-800 text-xs font-medium rounded-xl transition-colors cursor-pointer"
                               >
@@ -1538,6 +1581,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                       Acompanhamento do pedido {ord.orderCode}
                     </div>
                     <OrderChatCard
+                      mode="client"
                       order={ord}
                       onOrderUpdated={(u) => void handleOrderUpdated(u)}
                     />
@@ -1582,7 +1626,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                 className="min-h-[34px] px-3 py-1 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-400 text-slate-800 text-[11px] font-medium rounded-lg flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors"
               >
                 <Ban className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                <span>Cancelar pedido</span>
+                <span>Cancelar/Devolução</span>
               </button>
             </div>
 

@@ -89,6 +89,15 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
     CREATE INDEX IF NOT EXISTS idx_chats_uid ON chats(uid);
 
+    CREATE TABLE IF NOT EXISTS order_records (
+      code TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS vehicle_lists (
+      uid TEXT PRIMARY KEY,
+      data TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS media_files (
       id TEXT PRIMARY KEY,
       chat_id TEXT NOT NULL,
@@ -107,11 +116,11 @@ export function initDatabase(): void {
 
   const seedUsers = [
     {
-      uid: 'uid_atendente',
+      uid: 'uid_atendente_11999990001',
       username: 'atendente',
       password: '123',
-      name: 'Atendente',
-      contact: 'atendente',
+      name: 'Marcos Oliveira',
+      contact: '(11) 99999-0001',
       city: 'São Paulo - SP',
       address: 'Central RotaPeças',
       company_name: null,
@@ -485,4 +494,34 @@ export function cleanupExpiredMedia(): number {
     $now: nowIso,
   });
   return expired.length;
+}
+
+export function loadOrdersFromDb<T>(): T[] {
+  return (getDb().prepare('SELECT data FROM order_records ORDER BY created_at DESC').all() as Array<{ data: string }>)
+    .map((row) => JSON.parse(row.data) as T);
+}
+
+export function saveOrderToDb(order: { orderCode: string; createdAt: string }): void {
+  getDb().prepare(
+    'INSERT INTO order_records (code, data, created_at) VALUES ($code, $data, $created) ON CONFLICT(code) DO UPDATE SET data = excluded.data'
+  ).run({ $code: order.orderCode, $data: JSON.stringify(order), $created: order.createdAt });
+}
+
+export function clearOrdersFromDb(): void {
+  getDb().exec('DELETE FROM order_records;');
+}
+
+export function loadVehicleListsFromDb<T>(): Record<string, T[]> {
+  const rows = getDb().prepare('SELECT uid, data FROM vehicle_lists').all() as Array<{ uid: string; data: string }>;
+  return Object.fromEntries(rows.map((row) => [row.uid, JSON.parse(row.data) as T[]]));
+}
+
+export function saveVehicleListToDb(uid: string, vehicles: unknown[]): void {
+  getDb().prepare(
+    'INSERT INTO vehicle_lists (uid, data) VALUES ($uid, $data) ON CONFLICT(uid) DO UPDATE SET data = excluded.data'
+  ).run({ $uid: uid, $data: JSON.stringify(vehicles) });
+}
+
+export function clearVehicleListsFromDb(): void {
+  getDb().exec('DELETE FROM vehicle_lists;');
 }

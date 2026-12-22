@@ -4,7 +4,7 @@ import { QuoteCardData } from '../types/chat';
 
 interface QuoteCardProps {
   quote: QuoteCardData;
-  onAction: (action: 'aprovado' | 'alteracao' | 'recusado') => void;
+  onAction?: (action: 'aprovado' | 'alteracao' | 'recusado') => void;
 }
 
 function formatBRL(value: number): string {
@@ -98,7 +98,7 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, onAction }) => {
           <p className="text-xs text-slate-600 leading-relaxed">{quote.notes}</p>
         )}
 
-        {quote.status === 'pendente' && (
+        {quote.status === 'pendente' && onAction && (
           <div className="pt-1 flex flex-wrap gap-2">
             <button
               type="button"

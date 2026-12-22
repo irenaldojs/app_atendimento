@@ -18,11 +18,21 @@ function parseUrlEntry(): {
   whatsappPhone?: string;
   whatsappName?: string;
   whatsappCity?: string;
+  attendantPhone?: string;
 } {
   const params = new URLSearchParams(window.location.search);
+  const pathMatch = window.location.pathname.match(/^\/atendente\/([^/]+)\/?$/);
+  const rawAttendantPhone = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
+  const attendantDigits = normalizePhone(rawAttendantPhone);
+  const attendantPhone =
+    attendantDigits.length >= 10 ? formatPhoneDisplay(attendantDigits) : undefined;
+
   const rawMode = params.get('modo') || params.get('view');
   const mode =
-    rawMode === 'atendente' || window.location.hash === '#/atendente'
+    attendantPhone ||
+    rawMode === 'atendente' ||
+    window.location.pathname === '/atendente' ||
+    window.location.hash === '#/atendente'
       ? 'attendant'
       : 'client';
 
@@ -54,6 +64,7 @@ function parseUrlEntry(): {
         : undefined,
     whatsappName: params.get('nome') || params.get('name') || undefined,
     whatsappCity: params.get('cidade') || params.get('city') || undefined,
+    attendantPhone,
   };
 }
 
@@ -65,6 +76,23 @@ export default function App() {
   );
   const [entryOrigin, setEntryOrigin] = useState<EntryOrigin>(initialUrl.origin);
   const [session, setSession] = useState<UserSession | null>(() => {
+    if (initialUrl.attendantPhone) {
+      const digits = normalizePhone(initialUrl.attendantPhone);
+      const uid = `uid_atendente_${digits}`;
+      const attendantSession: UserSession = {
+        id: uid,
+        uid,
+        name: initialUrl.attendantPhone,
+        contact: initialUrl.attendantPhone,
+        profileType: 'attendant',
+        isAnonymous: false,
+        origin: 'direto',
+        branch: BRANCHES[0],
+        loggedInAt: new Date().toISOString(),
+      };
+      saveSession(attendantSession);
+      return attendantSession;
+    }
     if (initialUrl.whatsappPhone) {
       const uid = generateUidFromPhone(initialUrl.whatsappPhone);
       const waSession: UserSession = {
@@ -92,15 +120,20 @@ export default function App() {
       if (viewMode !== 'attendant') {
         setViewMode('attendant');
       }
-      if (window.location.hash !== '#/atendente') {
-        window.history.replaceState(null, '', '#/atendente');
+      const digits = normalizePhone(session?.contact || '');
+      const targetPath = digits.length >= 10 ? `/atendente/${digits}` : '/atendente';
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', targetPath);
       }
     } else {
       if (viewMode === 'attendant') {
         setViewMode('client');
       }
-      if (window.location.hash === '#/atendente') {
-        window.history.replaceState(null, '', '#/cliente');
+      if (
+        window.location.pathname.startsWith('/atendente') ||
+        window.location.hash === '#/atendente'
+      ) {
+        window.history.replaceState(null, '', '/#/cliente');
       }
     }
   }, [session, viewMode]);
@@ -112,7 +145,7 @@ export default function App() {
           setViewMode('attendant');
         } else {
           setViewMode('client');
-          window.history.replaceState(null, '', '#/cliente');
+          window.history.replaceState(null, '', '/#/cliente');
         }
       } else if (window.location.hash === '#/cliente') {
         setViewMode('client');
@@ -127,10 +160,12 @@ export default function App() {
     setSession(newSession);
     if (isEmployee(newSession)) {
       setViewMode('attendant');
-      window.history.replaceState(null, '', '#/atendente');
+      const digits = normalizePhone(newSession.contact || '');
+      const targetPath = digits.length >= 10 ? `/atendente/${digits}` : '/atendente';
+      window.history.replaceState(null, '', targetPath);
     } else {
       setViewMode('client');
-      window.history.replaceState(null, '', '#/cliente');
+      window.history.replaceState(null, '', '/#/cliente');
     }
   };
 
@@ -138,7 +173,7 @@ export default function App() {
     clearSession();
     setSession(null);
     setViewMode('client');
-    window.history.replaceState(null, '', '#/cliente');
+    window.history.replaceState(null, '', '/#/cliente');
   };
 
   const handleSimulateOriginLink = (origin: EntryOrigin) => {

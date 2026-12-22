@@ -82,10 +82,10 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
   const handleQuickPreset = (preset: 'b2c' | 'b2b' | 'attendant') => {
     if (preset === 'attendant') {
       onConfirmLogin({
-        id: 'uid_atendente',
-        uid: 'uid_atendente',
-        name: 'Atendente',
-        contact: 'atendente',
+        id: 'uid_atendente_11999990001',
+        uid: 'uid_atendente_11999990001',
+        name: 'Marcos Oliveira',
+        contact: '(11) 99999-0001',
         profileType: 'attendant',
         isAnonymous: false,
         origin: 'direto',

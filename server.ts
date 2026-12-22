@@ -5,6 +5,12 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   authenticateUser,
+  loadOrdersFromDb,
+  saveOrderToDb,
+  clearOrdersFromDb,
+  loadVehicleListsFromDb,
+  saveVehicleListToDb,
+  clearVehicleListsFromDb,
   cleanupExpiredMedia,
   deleteChatFromDb,
   getDbPath,
@@ -77,6 +83,7 @@ interface OrderRecord {
   updatedAt: string;
   createdAt: string;
   timeline: OrderTimelineEvent[];
+  deliveryNearbyAt?: string;
 }
 
 interface VehicleRecord {
@@ -126,6 +133,7 @@ interface ChatMessageRecord {
   audioUrl?: string;
   imageUrl?: string;
   orderEvent?: OrderTimelineEvent;
+  orderCardCode?: string;
 }
 
 interface ChatConversationRecord {
@@ -162,6 +170,7 @@ interface ChatConversationRecord {
   vehicleId?: string;
   vehicleLabel?: string;
   botStage: string;
+  flowSelection?: string;
   unreadCount: number;
   createdAt: string;
   updatedAt: string;
@@ -565,9 +574,9 @@ function createInitialChats(): ChatConversationRecord[] {
 }
 
 initDatabase();
-let ordersStore: OrderRecord[] = createInitialOrders();
+let ordersStore: OrderRecord[] = loadOrdersFromDb<OrderRecord>();
 let chatsStore: ChatConversationRecord[] = loadChatsFromDb(createInitialChats);
-let vehiclesStore: Record<string, VehicleRecord[]> = createInitialVehicles();
+let vehiclesStore: Record<string, VehicleRecord[]> = { ...createInitialVehicles(), ...loadVehicleListsFromDb<VehicleRecord>() };
 let typingStore: Record<string, { authorName: string; expiresAt: number }> = {};
 
 function getActiveTyping(): Record<string, { authorName: string; expiresAt: number }> {
@@ -602,6 +611,38 @@ function isValidStage(value: string): value is OrderStage {
   );
 }
 
+function ensureOrderCard(
+  messages: ChatMessageRecord[], chatId: string, order: OrderRecord
+): ChatMessageRecord[] {
+  const code = order.orderCode.toLowerCase();
+  const hasCard = messages.some((m) => m.orderCardCode?.toLowerCase() === code);
+  const legacy = (m: ChatMessageRecord) =>
+    m.id.startsWith('msg-ord-') && m.orderEvent?.orderCode.toLowerCase() === code && !m.payment;
+  const card: ChatMessageRecord = {
+    id: `msg-order-card-${order.orderCode}`,
+    chatId,
+    author: 'system',
+    authorName: 'Acompanhamento do pedido',
+    text: `Acompanhamento do pedido ${order.orderCode}`,
+    timestamp: order.createdAt,
+    orderCardCode: order.orderCode,
+  };
+  let inserted = hasCard;
+  const result: ChatMessageRecord[] = [];
+  for (const msg of messages) {
+    if (legacy(msg)) {
+      if (!inserted) {
+        result.push(card);
+        inserted = true;
+      }
+      continue;
+    }
+    result.push(msg);
+  }
+  if (!inserted) result.push(card);
+  return result;
+}
+
 function syncOrderEventsIntoServerChat(
   order: OrderRecord,
   events: OrderTimelineEvent[]
@@ -615,7 +656,7 @@ function syncOrderEventsIntoServerChat(
 
   const chat = chatsStore[chatIdx];
   const syncedSet = new Set(chat.syncedOrderEventIds ?? []);
-  let messages = [...chat.messages];
+  let messages = ensureOrderCard(chat.messages, chat.id, order);
 
   // Mark existing PaymentCard as paid whenever order reaches paymentStatus === 'pago'
   if (order.paymentStatus === 'pago') {
@@ -640,63 +681,38 @@ function syncOrderEventsIntoServerChat(
     if (syncedSet.has(evt.id)) continue;
     syncedSet.add(evt.id);
 
-    // Avoid duplicating messages already created directly by cliente_chat
-    if (evt.source === 'cliente_chat') continue;
-
-    const stageName = STAGE_LABEL_MAP[evt.stage];
-    const sourceLabel =
-      evt.source === 'setor_api' ? `${evt.sector} (via API)` : evt.sector;
-    const hasExistingPaymentCard = messages.some(
-      (m) => m.payment?.orderCode === order.orderCode
-    );
+    const hasPaymentCard = messages.some((m) => m.payment?.orderCode === order.orderCode);
     const shouldAttachPaymentCard =
-      evt.stage === 'pagamento' &&
-      order.paymentReleased &&
-      order.paymentStatus !== 'pago' &&
-      order.paymentMethod !== 'dinheiro' &&
-      !hasExistingPaymentCard;
+      evt.stage === 'pagamento' && order.paymentReleased &&
+      order.paymentStatus !== 'pago' && order.paymentMethod !== 'dinheiro' && !hasPaymentCard;
+    if (!shouldAttachPaymentCard) continue;
 
-    const methodForCard: 'pix' | 'credito' =
-      order.paymentMethod === 'credito' ? 'credito' : 'pix';
+    const method = order.paymentMethod === 'credito' ? 'credito' : 'pix';
+    messages.push({
+      id: `msg-payment-${order.orderCode}`,
+      chatId: chat.id,
+      author: 'system',
+      authorName: 'Pagamento RotaPeças',
+      text: `Pagamento liberado para o pedido ${order.orderCode}.`,
+      timestamp: evt.timestamp,
+      payment: {
+        orderCode: order.orderCode, method, amount: order.amount,
+        status: 'aguardando',
+        pixCode: method === 'pix' ? buildPixPayload(order.orderCode, order.amount) : undefined,
+        deliveryAddress: order.deliveryAddress,
+      },
+    });
+  }
 
-    const extraHumanHint =
-      evt.stage === 'pendencias' &&
-      order.stage === 'pendencias' &&
-      order.requiresHumanIntervention
-        ? '\nIntervenção humana do atendente necessária antes de liberar o pagamento.'
-        : '';
-
-    const extraPaymentHint = shouldAttachPaymentCard
-      ? '\nPreencha os dados abaixo para concluir o pagamento e liberar o despacho.'
-      : '';
-
-    const msgId = `msg-ord-${evt.id}`;
-    if (!messages.some((m) => m.id === msgId)) {
-      messages.push({
-        id: msgId,
-        chatId: chat.id,
-        author: evt.source === 'chat_atendente' ? 'attendant' : 'system',
-        authorName: `${evt.operator} · ${sourceLabel}`,
-        text: `Pedido ${order.orderCode} — ${stageName}.${
-          evt.note ? `\n${evt.note}` : ''
-        }${extraHumanHint}${extraPaymentHint}`,
-        timestamp: evt.timestamp,
-        orderEvent: evt,
-        payment: shouldAttachPaymentCard
-          ? {
-              orderCode: order.orderCode,
-              method: methodForCard,
-              amount: order.amount || 412.9,
-              status: 'aguardando',
-              pixCode:
-                methodForCard === 'pix'
-                  ? buildPixPayload(order.orderCode, order.amount || 412.9)
-                  : undefined,
-              deliveryAddress: order.deliveryAddress,
-            }
-          : undefined,
-      });
-    }
+  if (order.deliveryNearbyAt && !messages.some((m) => m.id === `msg-near-delivery-${order.orderCode}`)) {
+    messages.push({
+      id: `msg-near-delivery-${order.orderCode}`,
+      chatId: chat.id,
+      author: 'system',
+      authorName: 'Entrega RotaPeças',
+      text: `Seu pedido ${order.orderCode} está próximo de chegar. Fique atento à entrega.`,
+      timestamp: order.deliveryNearbyAt,
+    });
   }
 
   const targetStatus: ChatConversationRecord['status'] =
@@ -732,6 +748,17 @@ function syncOrderEventsIntoServerChat(
     messages,
   };
   saveChatToDb(chatsStore[chatIdx]);
+}
+
+for (const order of [...ordersStore].reverse()) {
+  const idx = chatsStore.findIndex((chat) => chat.id === order.chatId);
+  if (idx < 0) continue;
+  const chat = chatsStore[idx];
+  const messages = ensureOrderCard(chat.messages, chat.id, order);
+  if (JSON.stringify(messages) !== JSON.stringify(chat.messages)) {
+    chatsStore[idx] = { ...chat, messages };
+    saveChatToDb(chatsStore[idx]);
+  }
 }
 
 async function startServer() {
@@ -1148,7 +1175,9 @@ async function startServer() {
     chatsStore = createInitialChats();
     resetChatsInDb(chatsStore);
     ordersStore = createInitialOrders();
+    clearOrdersFromDb();
     vehiclesStore = createInitialVehicles();
+    clearVehicleListsFromDb();
     typingStore = {};
     res.json({ chats: chatsStore, orders: ordersStore });
   });
@@ -1176,6 +1205,7 @@ async function startServer() {
     };
     const next = [created, ...(vehiclesStore[uid] ?? [])];
     vehiclesStore[uid] = next;
+    saveVehicleListToDb(uid, next);
     res.status(201).json({ vehicle: created, vehicles: next });
   });
 
@@ -1189,6 +1219,27 @@ async function startServer() {
       ? ordersStore.filter((o) => o.chatId === chatId)
       : ordersStore;
     res.json({ orders: filtered });
+  });
+
+  app.post('/api/orders/:orderCode/notify-near-delivery', (req: Request, res: Response) => {
+    const code = normalizeOrderCode(String(req.params.orderCode));
+    const idx = ordersStore.findIndex((o) => o.orderCode.toLowerCase() === code.toLowerCase());
+    if (idx < 0) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+    const current = ordersStore[idx];
+    if (current.stage !== 'rota') {
+      res.status(400).json({ error: 'O pedido precisa estar em rota.' });
+      return;
+    }
+    const updated = current.deliveryNearbyAt ? current : {
+      ...current, deliveryNearbyAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+    ordersStore[idx] = updated;
+    saveOrderToDb(updated);
+    syncOrderEventsIntoServerChat(updated, []);
+    res.json({ order: updated });
   });
 
   app.get('/api/orders/:orderCode', (req: Request, res: Response) => {
@@ -1234,6 +1285,7 @@ async function startServer() {
         updatedAt: now,
       };
       ordersStore[existingIndex] = updated;
+      saveOrderToDb(updated);
       syncOrderEventsIntoServerChat(updated, []);
       res.json({ order: updated });
       return;
@@ -1279,6 +1331,7 @@ async function startServer() {
     };
 
     ordersStore = [created, ...ordersStore];
+    saveOrderToDb(created);
     syncOrderEventsIntoServerChat(created, [createdEvent]);
     res.status(201).json({ order: created, event: createdEvent });
   });
@@ -1516,6 +1569,7 @@ async function startServer() {
     };
 
     ordersStore[idx] = updated;
+    saveOrderToDb(updated);
     syncOrderEventsIntoServerChat(updated, addedEvents);
     res.json({
       order: updated,
@@ -1628,6 +1682,7 @@ async function startServer() {
       };
 
       ordersStore[idx] = updated;
+    saveOrderToDb(updated);
       syncOrderEventsIntoServerChat(updated, added);
       res.json({ order: updated, events: added });
     }
@@ -1639,6 +1694,7 @@ async function startServer() {
 
   app.post('/api/orders/reset', (_req: Request, res: Response) => {
     ordersStore = createInitialOrders();
+    clearOrdersFromDb();
     res.json({ orders: ordersStore });
   });
 

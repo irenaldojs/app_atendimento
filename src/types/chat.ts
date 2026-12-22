@@ -43,6 +43,17 @@ export type ChatStatus =
   | 'resolvido';
 
 export type BotStage =
+  | 'quote_vehicle'
+  | 'quote_vehicle_details'
+  | 'quote_parts'
+  | 'order_choice'
+  | 'order_quote_action'
+  | 'order_manual'
+  | 'status_choice'
+  | 'status_date'
+  | 'return_choice'
+  | 'return_items'
+  | 'return_reason'
   | 'menu'
   | 'choose_vehicle'
   | 'new_vehicle_plate'
@@ -117,6 +128,7 @@ export interface OrderRecord {
   updatedAt: string;
   createdAt: string;
   timeline: OrderTimelineEvent[];
+  deliveryNearbyAt?: string;
 }
 
 export interface QuoteItem {
@@ -170,6 +182,7 @@ export interface ChatMessage {
   audioUrl?: string;
   imageUrl?: string;
   orderEvent?: OrderTimelineEvent;
+  orderCardCode?: string;
 }
 
 export interface ChatConversation {
@@ -195,6 +208,7 @@ export interface ChatConversation {
   vehicleId?: string;
   vehicleLabel?: string;
   botStage: BotStage;
+  flowSelection?: string;
   unreadCount: number;
   createdAt: string;
   updatedAt: string;

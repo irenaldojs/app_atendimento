@@ -30,6 +30,7 @@ import {
   TypingMap,
 } from '../services/chatsApi';
 import {
+  findOrderCardMessageId,
   createOrder,
   fetchOrders,
   STAGE_LABEL_MAP,
@@ -42,7 +43,6 @@ import {
   ChatMessage,
   ChatStatus,
   OrderRecord,
-  QuoteCardData,
   UserSession,
   Vehicle,
 } from '../types/chat';
@@ -58,10 +58,10 @@ interface AttendantDashboardProps {
 }
 
 const ATTENDANT_SESSION: UserSession = {
-  id: 'attendant-marcos',
-  uid: 'attendant_marcos',
+  id: 'uid_atendente_11999990001',
+  uid: 'uid_atendente_11999990001',
   name: 'Marcos Oliveira',
-  contact: 'marcos.balcao@rotapecas.com.br',
+  contact: '(11) 99999-0001',
   profileType: 'attendant',
   isAnonymous: false,
   origin: 'direto',
@@ -315,18 +315,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
       return { orderCardsByMessageId: map, unattachedOrders: unattached };
     }
     for (const ord of activeChatOrders) {
-      let anchorMsgId: string | null = null;
-      for (let i = activeChat.messages.length - 1; i >= 0; i--) {
-        const m = activeChat.messages[i];
-        if (
-          m.orderEvent?.orderCode.toLowerCase() === ord.orderCode.toLowerCase() ||
-          m.payment?.orderCode.toLowerCase() === ord.orderCode.toLowerCase() ||
-          m.text.toLowerCase().includes(ord.orderCode.toLowerCase())
-        ) {
-          anchorMsgId = m.id;
-          break;
-        }
-      }
+      const anchorMsgId = findOrderCardMessageId(activeChat.messages, ord.orderCode);
       if (anchorMsgId) {
         const list = map.get(anchorMsgId) ?? [];
         list.push(ord);
@@ -542,49 +531,6 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           assignedAttendant: ATTENDANT_SESSION.name,
           botStage: 'human_handoff',
         }
-      );
-      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-    } catch {
-      await refreshFromServer();
-    }
-  };
-
-  const handleQuoteAction = async (
-    chatId: string,
-    messageId: string,
-    action: QuoteCardData['status']
-  ) => {
-    const targetChat = chats.find((c) => c.id === chatId);
-    const targetMsg = targetChat?.messages.find((m) => m.id === messageId);
-    if (!targetMsg?.quote) return;
-
-    const updatedQuote = { ...targetMsg.quote, status: action };
-    const chatPatch: Partial<ChatConversation> = {
-      ...(action === 'aprovado'
-        ? { category: 'fechar_pedido', status: 'aguardando_pagamento' }
-        : {}),
-    };
-
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id === chatId
-          ? {
-              ...c,
-              ...chatPatch,
-              messages: c.messages.map((m) =>
-                m.id === messageId ? { ...m, quote: updatedQuote } : m
-              ),
-            }
-          : c
-      )
-    );
-
-    try {
-      const { chat: updated } = await patchChatMessage(
-        chatId,
-        messageId,
-        { quote: updatedQuote },
-        chatPatch
       );
       setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
     } catch {
@@ -1180,12 +1126,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                           </p>
 
                           {msg.quote && (
-                            <QuoteCard
-                              quote={msg.quote}
-                              onAction={(action) =>
-                                handleQuoteAction(activeChat.id, msg.id, action)
-                              }
-                            />
+                            <QuoteCard quote={msg.quote} />
                           )}
 
                           {msg.payment && (

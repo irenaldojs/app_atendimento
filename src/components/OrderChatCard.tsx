@@ -17,12 +17,14 @@ import {
   ORDER_PIPELINE_STAGES,
   OrderStepAction,
   runOrderStepAction,
+  notifyNearDelivery,
   STAGE_LABEL_MAP,
 } from '../services/ordersApi';
 import { OrderRecord, OrderStage } from '../types/chat';
 
 interface OrderChatCardProps {
   order: OrderRecord;
+  mode?: 'client' | 'staff';
   onOrderUpdated?: (order: OrderRecord) => void;
 }
 
@@ -40,9 +42,10 @@ function getStageIndex(stage: OrderStage): number {
 
 export const OrderChatCard: React.FC<OrderChatCardProps> = ({
   order,
+  mode = 'staff',
   onOrderUpdated,
 }) => {
-  const [busyAction, setBusyAction] = useState<OrderStepAction | null>(null);
+  const [busyAction, setBusyAction] = useState<OrderStepAction | 'notificar' | null>(null);
   const [error, setError] = useState('');
 
   const currentIdx = getStageIndex(order.stage);
@@ -68,6 +71,19 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
       setError(
         err instanceof Error ? err.message : 'Erro ao avançar etapa do pedido.'
       );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleNotifyNearDelivery = async () => {
+    setBusyAction('notificar');
+    setError('');
+    try {
+      const updated = await notifyNearDelivery(order.orderCode);
+      onOrderUpdated?.(updated);
+    } catch {
+      setError('Não foi possível notificar a entrega.');
     } finally {
       setBusyAction(null);
     }
@@ -194,8 +210,11 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
         </div>
       )}
 
-      {/* Step-by-step Contextual Actions (strictly one stage at a time) */}
-      {isCanceled ? (
+      {mode === 'client' && order.deliveryNearbyAt && !isDelivered && !isCanceled && (
+        <div className="text-emerald-700 font-medium">Entrega próxima.</div>
+      )}
+      {/* Operational actions are available in the attendant view. */}
+      {mode === 'staff' && (isCanceled ? (
         <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-[11px] font-medium text-red-800 flex items-center gap-1.5">
           <XCircle className="w-3.5 h-3.5 shrink-0" />
           <span>Pedido cancelado no fluxo operacional.</span>
@@ -340,7 +359,21 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
               : 'Próximo passo: Confirmar entregue'}
           </span>
         </button>
-      ) : null}
+      ) : null)}
+      {mode === 'staff' && order.stage === 'rota' && (
+        order.deliveryNearbyAt ? (
+          <div className="text-emerald-700 font-medium">Cliente notificado sobre a entrega próxima.</div>
+        ) : (
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => void handleNotifyNearDelivery()}
+            className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 text-white font-semibold rounded-lg"
+          >
+            {busyAction === 'notificar' ? 'Notificando…' : 'Notificar cliente: entrega próxima'}
+          </button>
+        )
+      )}
     </div>
   );
 };
