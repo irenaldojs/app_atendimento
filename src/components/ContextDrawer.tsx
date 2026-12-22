@@ -35,17 +35,20 @@ const PROFILE_LABEL: Record<UserSession['profileType'], string> = {
 };
 
 const STATUS_OPTIONS: { value: ChatStatus; label: string }[] = [
-  { value: 'bot', label: 'Pré-atendimento (Bot)' },
-  { value: 'aguardando', label: 'Aguardando atendente' },
-  { value: 'em_atendimento', label: 'Em atendimento' },
-  { value: 'aguardando_pagamento', label: 'Aguardando pagamento' },
-  { value: 'resolvido', label: 'Resolvido' },
+  { value: 'bot', label: 'Fila · Somente bot' },
+  { value: 'aguardando', label: 'Fila · Aguardando 1º contato' },
+  { value: 'em_atendimento', label: 'Abertas · Em atendimento humano' },
+  { value: 'aguardando_cliente', label: 'Aguardando · Decisão do cliente (15 min)' },
+  { value: 'aguardando_pagamento', label: 'Aguardando · Pagamento' },
+  { value: 'resolvido', label: 'Encerradas · Resolvido' },
+  { value: 'fechado', label: 'Encerradas · Fechado' },
 ];
 
 const CATEGORY_OPTIONS: { value: ChatCategory; label: string }[] = [
   { value: 'orcamento', label: 'Orçamento' },
   { value: 'fechar_pedido', label: 'Fechar pedido' },
   { value: 'pedido', label: 'Status do pedido' },
+  { value: 'reclamacao', label: 'Reclamação / Garantia' },
   { value: 'informacoes', label: 'Dúvidas' },
   { value: 'cancelamento', label: 'Cancelamento' },
   { value: 'geral', label: 'Atendimento geral' },
@@ -372,10 +375,10 @@ export const ContextDrawer: React.FC<ContextDrawerProps> = ({
           </section>
         )}
 
-        {/* Reset LocalStorage Demo */}
+        {/* Reset Demo Data */}
         <section className="pt-5 border-t border-slate-200 space-y-2">
           <div className="text-xs font-semibold text-slate-500">
-            Dados locais (localStorage)
+            Dados de demonstração
           </div>
           {!confirmReset ? (
             <button

@@ -4,28 +4,36 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRightLeft,
+  ArrowUpCircle,
   Ban,
+  Bot,
   CarFront,
   CheckCheck,
+  Clock,
   FileSpreadsheet,
   HelpCircle,
+  ImagePlus,
   Info,
   Lock,
   LogOut,
   MessageSquare,
   MessageSquareText,
   PauseCircle,
+  Play,
   Search,
   Send,
   ShoppingBag,
+  TimerOff,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import {
   addVehicleOnServer,
   appendChatMessage,
   convertQuoteChatToOrder,
   deleteChatOnServer,
+  expireWaitingChatNow,
   fetchChats,
   fetchVehicles,
   openComplaintChat,
@@ -37,9 +45,12 @@ import {
   TypingMap,
 } from '../services/chatsApi';
 import {
+  compareChatsForBucket,
+  formatCountdownMmSs,
   getFlowPriority,
-  getPriorityRank,
-  isSlaPaused,
+  getQueueBucket,
+  getRemainingWaitingMs,
+  QUEUE_BUCKETS,
   RESOLUTION_LABEL,
 } from '../services/flowMatrix';
 import {
@@ -49,13 +60,16 @@ import {
   STAGE_LABEL_MAP,
   transitionOrder,
 } from '../services/ordersApi';
+import { compressImageToMax1MB } from '../services/imageOptimization';
 import { BRANCHES } from '../services/storage';
+import { MAX_IMAGE_BYTES } from '../shared/mediaLimits';
 import {
   ChatCategory,
   ChatConversation,
   ChatMessage,
   ChatStatus,
   OrderRecord,
+  QueueBucket,
   UserSession,
   Vehicle,
 } from '../types/chat';
@@ -163,14 +177,21 @@ const OPEN_INTENT_FILTERS: {
 ];
 
 const STATUS_LABEL: Record<ChatStatus, string> = {
-  bot: 'Bot',
-  aguardando: 'Novo / Na fila',
-  em_atendimento: 'Aberto',
-  aguardando_cliente: 'Aguardando cliente',
+  bot: 'Somente bot',
+  aguardando: 'Na fila (sem contato humano)',
+  em_atendimento: 'Em atendimento humano',
+  aguardando_cliente: 'Aguardando decisão do cliente',
   aguardando_pagamento: 'Aguardando pagamento',
-  aguardando_interno: 'Aguardando interno',
-  resolvido: 'Resolvido',
-  fechado: 'Fechado',
+  aguardando_interno: 'Aguardando retorno interno',
+  resolvido: 'Encerrada',
+  fechado: 'Fechada (somente leitura)',
+};
+
+const BUCKET_LABEL: Record<QueueBucket, string> = {
+  fila: 'Fila',
+  abertas: 'Abertas',
+  aguardando: 'Aguardando',
+  encerradas: 'Encerradas',
 };
 
 function getQueueTitle(chat: ChatConversation): {
@@ -225,18 +246,27 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   const [rightPanelTab, setRightPanelTab] = useState<'workflow' | 'details'>('workflow');
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterTab, setFilterTab] = useState<
-    'all' | 'active' | 'waiting' | 'resolved'
-  >('all');
+  const [filterTab, setFilterTab] = useState<QueueBucket | 'all'>('fila');
   const [intentFilter, setIntentFilter] = useState<ChatCategory | 'all'>('all');
   const [draftText, setDraftText] = useState('');
   const [typingMap, setTypingMap] = useState<TypingMap>({});
   const [selectedOrderCode, setSelectedOrderCode] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [pendingImages, setPendingImages] = useState<
+    { id: string; file: File; previewUrl: string; name: string }[]
+  >([]);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [mediaNotice, setMediaNotice] = useState('');
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
 
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
   const typingPingRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImagesRef = useRef(pendingImages);
+  pendingImagesRef.current = pendingImages;
 
   const refreshFromServer = async () => {
     const [{ chats: serverChats, typing }, serverOrders] = await Promise.all([
@@ -378,10 +408,128 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeChat?.id, activeChat?.messages.length, activeTypingAuthor]);
 
+  const hasWaitingChats = useMemo(
+    () => chats.some((c) => getQueueBucket(c) === 'aguardando'),
+    [chats]
+  );
+
+  useEffect(() => {
+    if (!hasWaitingChats) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hasWaitingChats]);
+
+  // Clear staged images when switching chats so photos are never sent to the wrong customer
+  useEffect(() => {
+    setPendingImages((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      return [];
+    });
+    setMediaNotice('');
+  }, [activeChatId]);
+
+  useEffect(() => {
+    return () => {
+      pendingImagesRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+    };
+  }, []);
+
+  const stageImageFiles = (files: File[]) => {
+    const validImages = files.filter(
+      (f) =>
+        f.type.startsWith('image/') ||
+        (!f.type && /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(f.name))
+    );
+    if (validImages.length === 0) return false;
+    setMediaNotice('');
+    const staged = validImages.map((file, idx) => ({
+      id: `pimg-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      name:
+        file.name && file.name.trim()
+          ? file.name
+          : `foto-colada-${idx + 1}.png`,
+    }));
+    setPendingImages((prev) => [...prev, ...staged]);
+    window.setTimeout(() => composerRef.current?.focus(), 0);
+    return true;
+  };
+
+  const isImageFile = (f: File) =>
+    f.type.startsWith('image/') ||
+    (!f.type && /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(f.name));
+
+  const extractClipboardImages = (clipboardData: DataTransfer | null): File[] => {
+    if (!clipboardData) return [];
+    const fromItems: File[] = [];
+    if (clipboardData.items) {
+      for (const item of Array.from(clipboardData.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f && isImageFile(f)) fromItems.push(f);
+        }
+      }
+    }
+    if (fromItems.length > 0) return fromItems;
+    if (clipboardData.files) {
+      return Array.from(clipboardData.files).filter(isImageFile);
+    }
+    return [];
+  };
+
+  const activeChatLocked = Boolean(activeChat?.isLocked);
+
+  // Allow Ctrl+V image paste anywhere inside the open attendant chat screen
+  useEffect(() => {
+    if (!activeChatId || activeChatLocked) return;
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const images = extractClipboardImages(e.clipboardData);
+      if (images.length > 0) {
+        e.preventDefault();
+        stageImageFiles(images);
+      }
+    };
+    window.addEventListener('paste', handleWindowPaste);
+    return () => window.removeEventListener('paste', handleWindowPaste);
+  }, [activeChatId, activeChatLocked]);
+
+  const bucketCounts = useMemo(() => {
+    const counts: Record<QueueBucket, number> = {
+      fila: 0,
+      abertas: 0,
+      aguardando: 0,
+      encerradas: 0,
+    };
+    for (const c of chats) {
+      counts[getQueueBucket(c)] += 1;
+    }
+    return counts;
+  }, [chats]);
+
+  const openPriorityReturnsCount = useMemo(
+    () =>
+      chats.filter(
+        (c) => getQueueBucket(c) === 'abertas' && Boolean(c.returnedFromClosedQuote)
+      ).length,
+    [chats]
+  );
+
   const openCountsByCategory = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const c of chats) {
-      if (c.status === 'resolvido' || c.status === 'fechado') continue;
+      if (getQueueBucket(c) === 'encerradas') continue;
       counts[c.category] = (counts[c.category] ?? 0) + 1;
     }
     return counts;
@@ -389,31 +537,13 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const isClosed = (s: ChatStatus) => s === 'resolvido' || s === 'fechado';
-    const isWaiting = (s: ChatStatus) =>
-      s === 'aguardando_cliente' ||
-      s === 'aguardando_pagamento' ||
-      s === 'aguardando_interno';
     return [...chats]
-      .sort((a, b) => {
-        const closedDiff = Number(isClosed(a.status)) - Number(isClosed(b.status));
-        if (closedDiff !== 0) return closedDiff;
-        const prioDiff =
-          getPriorityRank(getFlowPriority(a)) -
-          getPriorityRank(getFlowPriority(b));
-        if (prioDiff !== 0) return prioDiff;
-        return (
-          new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-        );
-      })
+      .sort((a, b) => compareChatsForBucket(a, b, filterTab))
       .filter((c) => {
-        if (filterTab === 'active' && (isClosed(c.status) || isWaiting(c.status))) {
-          return false;
-        }
-        if (filterTab === 'waiting' && !isWaiting(c.status)) return false;
-        if (filterTab === 'resolved' && !isClosed(c.status)) return false;
+        const bucket = getQueueBucket(c);
+        if (filterTab !== 'all' && bucket !== filterTab) return false;
         if (intentFilter !== 'all') {
-          if (isClosed(c.status) || c.category !== intentFilter) return false;
+          if (bucket === 'encerradas' || c.category !== intentFilter) return false;
         }
         if (!q) return true;
         const lastMsg = c.messages[c.messages.length - 1]?.text.toLowerCase() ?? '';
@@ -428,6 +558,11 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
         );
       });
   }, [chats, filterTab, intentFilter, searchQuery]);
+
+  const activeBucketMeta = useMemo(
+    () => QUEUE_BUCKETS.find((b) => b.id === filterTab) ?? null,
+    [filterTab]
+  );
 
   const handleSelectChat = (chatId: string) => {
     setActiveChatId(chatId);
@@ -471,6 +606,51 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     }
   };
 
+  const handleStartHumanAttendance = async (chat: ChatConversation) => {
+    const now = new Date().toISOString();
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === chat.id
+          ? {
+              ...c,
+              status: 'em_atendimento',
+              assignedAttendant: ATTENDANT_SESSION.name,
+              humanContactStartedAt: c.humanContactStartedAt || now,
+              botStage: 'human_handoff',
+              updatedAt: now,
+            }
+          : c
+      )
+    );
+    if (filterTab === 'fila') {
+      setFilterTab('abertas');
+    }
+    try {
+      const updated = await patchChat(chat.id, {
+        status: 'em_atendimento',
+        assignedAttendant: ATTENDANT_SESSION.name,
+        humanContactStartedAt: chat.humanContactStartedAt || now,
+        botStage: 'human_handoff',
+        updatedAt: now,
+      });
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch {
+      await refreshFromServer();
+    }
+  };
+
+  const handleSimulate15MinTimeout = async (chat: ChatConversation) => {
+    try {
+      const updated = await expireWaitingChatNow(chat.id);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      if (filterTab === 'aguardando') {
+        setFilterTab('encerradas');
+      }
+    } catch {
+      await refreshFromServer();
+    }
+  };
+
   const handleResolveFlow = async (
     chat: ChatConversation,
     reason: 'perdido' | 'expirado' | 'concluido'
@@ -510,18 +690,146 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     }
   };
 
+  const handleRemovePendingImage = (id: string) => {
+    setPendingImages((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = extractClipboardImages(e.clipboardData);
+    if (images.length > 0) {
+      e.preventDefault();
+      stageImageFiles(images);
+    }
+  };
+
+  const handleImageFileInputChange = (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length > 0) {
+      stageImageFiles(files);
+    }
+  };
+
+  const handleChatDragOver = (e: React.DragEvent) => {
+    if (!activeChat || activeChat.isLocked) return;
+    if (Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      setIsDraggingImage(true);
+    }
+  };
+
+  const handleChatDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget === e.target) {
+      setIsDraggingImage(false);
+    }
+  };
+
+  const handleChatDrop = (e: React.DragEvent) => {
+    setIsDraggingImage(false);
+    if (!activeChat || activeChat.isLocked) return;
+    const files = Array.from(e.dataTransfer.files);
+    if (files.some((f) => f.type.startsWith('image/'))) {
+      e.preventDefault();
+      stageImageFiles(files);
+    }
+  };
+
   const handleSendAttendantMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeChat || !draftText.trim()) return;
+    if (!activeChat || isUploadingImage) return;
     const text = draftText.trim();
+    const imagesToSend = [...pendingImages];
+    if (!text && imagesToSend.length === 0) return;
+
+    const targetChatId = activeChat.id;
+    const wasInFila = getQueueBucket(activeChat) === 'fila';
+    const initialHumanStartedAt = activeChat.humanContactStartedAt;
+
     setDraftText('');
+    setMediaNotice('');
     typingPingRef.current = 0;
-    sendTypingStatus(activeChat.id, null);
+    sendTypingStatus(targetChatId, null);
+
+    // If photos were pasted/attached, compress & upload each one and send with optional caption
+    if (imagesToSend.length > 0) {
+      setIsUploadingImage(true);
+      setPendingImages([]);
+      try {
+        for (let i = 0; i < imagesToSend.length; i++) {
+          const item = imagesToSend[i];
+          const optimized = await compressImageToMax1MB(item.file);
+          if (optimized.size === 0 || optimized.size > MAX_IMAGE_BYTES) {
+            throw new Error('image_too_large');
+          }
+          const optKB = Math.max(1, Math.round(optimized.size / 1024));
+          const uploadRes = await fetch(
+            `/api/chats/${encodeURIComponent(targetChatId)}/image`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Mime-Type': optimized.type || 'image/webp',
+              },
+              body: optimized,
+            }
+          );
+          if (!uploadRes.ok) throw new Error('upload_failed');
+          const data = (await uploadRes.json()) as { url: string };
+
+          const now = new Date().toISOString();
+          const ext = optimized.type.includes('webp') ? 'webp' : 'jpg';
+          const baseName = item.name.replace(/\.[^.]+$/, '') || 'foto-colada';
+          const msg: ChatMessage = {
+            id: `msg-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            chatId: targetChatId,
+            author: 'attendant',
+            authorName: ATTENDANT_SESSION.name,
+            text: i === 0 && text ? text : 'Foto enviada.',
+            attachmentLabel: `${baseName}.${ext} (${optKB} KB)`,
+            imageUrl: data.url,
+            timestamp: now,
+          };
+
+          const { chat: updated } = await appendChatMessage(targetChatId, msg, {
+            status: 'em_atendimento',
+            assignedAttendant: ATTENDANT_SESSION.name,
+            humanContactStartedAt: initialHumanStartedAt || now,
+            botStage: 'human_handoff',
+          });
+          setChats((prev) =>
+            prev.map((c) => (c.id === updated.id ? updated : c))
+          );
+          URL.revokeObjectURL(item.previewUrl);
+        }
+
+        if (wasInFila && filterTab === 'fila') {
+          setFilterTab('abertas');
+        }
+      } catch (error) {
+        // Restore text and un-revoked images on error? Re-stage failed items safely
+        imagesToSend.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+        if (text) setDraftText(text);
+        setMediaNotice(
+          error instanceof Error && error.message === 'upload_failed'
+            ? 'Não foi possível enviar a foto. Verifique a conexão e tente novamente.'
+            : 'Não foi possível preparar a foto colada. Tente copiar novamente ou usar JPG/PNG.'
+        );
+      } finally {
+        setIsUploadingImage(false);
+      }
+      return;
+    }
 
     const now = new Date().toISOString();
     const msg: ChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      chatId: activeChat.id,
+      chatId: targetChatId,
       author: 'attendant',
       authorName: ATTENDANT_SESSION.name,
       text,
@@ -530,11 +838,14 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
     setChats((prev) =>
       prev.map((c) =>
-        c.id === activeChat.id
+        c.id === targetChatId
           ? {
               ...c,
               status: 'em_atendimento',
               assignedAttendant: ATTENDANT_SESSION.name,
+              humanContactStartedAt: c.humanContactStartedAt || now,
+              waitingSince: undefined,
+              autoCloseAt: undefined,
               botStage: 'human_handoff',
               updatedAt: now,
               messages: [...c.messages, msg],
@@ -542,11 +853,15 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           : c
       )
     );
+    if (wasInFila && filterTab === 'fila') {
+      setFilterTab('abertas');
+    }
 
     try {
-      const { chat: updated } = await appendChatMessage(activeChat.id, msg, {
+      const { chat: updated } = await appendChatMessage(targetChatId, msg, {
         status: 'em_atendimento',
         assignedAttendant: ATTENDANT_SESSION.name,
+        humanContactStartedAt: initialHumanStartedAt || now,
         botStage: 'human_handoff',
       });
       setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
@@ -558,19 +873,20 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSendAttendantMessage(e as unknown as React.FormEvent);
+      void handleSendAttendantMessage(e as unknown as React.FormEvent);
     }
   };
 
   const handleSendSampleErpQuote = async () => {
     if (!activeChat) return;
     const now = new Date().toISOString();
+    const autoCloseAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const quoteMsg: ChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       chatId: activeChat.id,
       author: 'attendant',
       authorName: ATTENDANT_SESSION.name,
-      text: 'Orçamento exportado do ERP e formatado para aprovação:',
+      text: 'Orçamento enviado para sua análise! Aguardo sua decisão para fecharmos o pedido:',
       timestamp: now,
       quote: {
         quoteNumber: `ORC-${Math.floor(9100 + Math.random() * 800)}`,
@@ -603,8 +919,13 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           ? {
               ...c,
               category: 'orcamento',
-              status: 'em_atendimento',
+              status: 'aguardando_cliente',
               assignedAttendant: ATTENDANT_SESSION.name,
+              humanContactStartedAt: c.humanContactStartedAt || now,
+              waitingSince: now,
+              autoCloseAt,
+              returnedFromClosedQuote: false,
+              priorityReason: undefined,
               botStage: 'human_handoff',
               updatedAt: now,
               messages: [...c.messages, quoteMsg],
@@ -612,6 +933,9 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           : c
       )
     );
+    if (filterTab === 'fila' || filterTab === 'abertas') {
+      setFilterTab('aguardando');
+    }
 
     try {
       const { chat: updated } = await appendChatMessage(
@@ -619,7 +943,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
         quoteMsg,
         {
           category: 'orcamento',
-          status: 'em_atendimento',
+          status: 'aguardando_cliente',
           assignedAttendant: ATTENDANT_SESSION.name,
           botStage: 'human_handoff',
         }
@@ -887,8 +1211,21 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           <div className="p-3.5 border-b border-slate-200 space-y-3 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <h1 className="font-display text-sm font-bold text-slate-900">
-                Fila de Atendimento ({chats.length})
+                Atendimentos
               </h1>
+              <button
+                type="button"
+                onClick={() =>
+                  setFilterTab((prev) => (prev === 'all' ? 'fila' : 'all'))
+                }
+                className={`text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  filterTab === 'all'
+                    ? 'text-slate-900 underline underline-offset-4'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Ver todas ({chats.length})
+              </button>
             </div>
 
             <div className="relative">
@@ -902,37 +1239,64 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
-              {(
-                [
-                  { id: 'all', label: 'Todas' },
-                  { id: 'active', label: 'Abertas' },
-                  { id: 'waiting', label: 'Aguard.' },
-                  { id: 'resolved', label: 'Encerr.' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setFilterTab(tab.id);
-                    if (tab.id === 'resolved') setIntentFilter('all');
-                  }}
-                  className={`py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    filterTab === tab.id
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+            {/* 4-Stage Operational Funnel Tabs */}
+            <div
+              role="tablist"
+              aria-label="Etapas do atendimento"
+              className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg"
+            >
+              {QUEUE_BUCKETS.map((bucket) => {
+                const isSelected = filterTab === bucket.id;
+                const count = bucketCounts[bucket.id];
+                const hasPriorityInOpen =
+                  bucket.id === 'abertas' && openPriorityReturnsCount > 0;
+                return (
+                  <button
+                    key={bucket.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      setFilterTab(bucket.id);
+                      if (bucket.id === 'encerradas') setIntentFilter('all');
+                    }}
+                    className={`py-1.5 px-1 rounded-md transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 min-w-0 ${
+                      isSelected
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span
+                      className={`font-mono text-sm font-bold leading-none tabular-nums ${
+                        hasPriorityInOpen
+                          ? 'text-rose-700'
+                          : isSelected
+                          ? 'text-slate-900'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                    <span className="text-[10px] font-semibold leading-tight whitespace-nowrap">
+                      {bucket.label}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
+
+            {/* 1-Line Active Stage Rule Summary */}
+            <p className="text-[11px] text-slate-500 leading-snug">
+              {activeBucketMeta
+                ? activeBucketMeta.ruleSummary
+                : 'Exibindo todas as conversas ordenadas por etapa do turno e prioridade.'}
+            </p>
 
             {/* Flow separation filters (with live open counts) */}
             <div className="grid grid-cols-2 gap-1.5">
               {OPEN_INTENT_FILTERS.map((item, idx) => {
                 const visual = INTENT_VISUAL[item.id];
+                const FilterIcon = visual.icon;
                 const isSelected = intentFilter === item.id;
                 const count = openCountsByCategory[item.id] ?? 0;
                 const isLastOdd =
@@ -946,7 +1310,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       setIntentFilter((prev) =>
                         prev === item.id ? 'all' : item.id
                       );
-                      if (filterTab === 'resolved') setFilterTab('active');
+                      if (filterTab === 'encerradas') setFilterTab('all');
                     }}
                     className={`${
                       isLastOdd ? 'col-span-2' : ''
@@ -957,19 +1321,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                     }`}
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        className={`w-2 h-2 rounded-full shrink-0 ${visual.swatchColor}`}
-                      />
+                      <FilterIcon className={`w-3.5 h-3.5 shrink-0 ${visual.textColor}`} />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    <span
-                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded tabular-nums shrink-0 ${
-                        isSelected
-                          ? 'bg-white/80 text-slate-900 font-semibold'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
+                    <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
                       {count}
                     </span>
                   </button>
@@ -981,7 +1336,11 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70">
             {filteredChats.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                Nenhum atendimento encontrado com este filtro.
+                Nenhum atendimento na aba{' '}
+                <span className="font-semibold text-slate-700">
+                  {activeBucketMeta ? activeBucketMeta.label : 'selecionada'}
+                </span>
+                .
               </div>
             ) : (
               filteredChats.map((chat) => {
@@ -991,10 +1350,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                   Boolean(typingHereEntry) &&
                   typingHereEntry.authorName !== ATTENDANT_SESSION.name;
                 const lastMessage = chat.messages[chat.messages.length - 1];
-                const isResolved =
-                  chat.status === 'resolvido' || chat.status === 'fechado';
+                const bucket = getQueueBucket(chat);
+                const isResolved = bucket === 'encerradas';
                 const priority = getFlowPriority(chat);
-                const paused = !isResolved && isSlaPaused(chat.status);
+                const remainingMs = getRemainingWaitingMs(chat, nowMs);
                 const visual = INTENT_VISUAL[chat.category] ?? INTENT_VISUAL.geral;
                 const IntentIcon = visual.icon;
                 const { primaryTitle, isIdentified } = getQueueTitle(chat);
@@ -1003,6 +1362,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                   ? isSelected
                     ? 'bg-slate-100'
                     : 'bg-slate-50/50 hover:bg-slate-100/70'
+                  : chat.returnedFromClosedQuote && bucket === 'abertas'
+                  ? isSelected
+                    ? 'bg-rose-100/80'
+                    : 'bg-rose-50/60 hover:bg-rose-50'
                   : isSelected
                   ? visual.selectedBg
                   : visual.openBg;
@@ -1032,7 +1395,8 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                      {/* Unboxed Semantic Stage & Priority Line */}
+                      <div className="flex items-center gap-1.5 text-[11px] truncate">
                         <IntentIcon
                           className={`w-3.5 h-3.5 shrink-0 ${
                             isResolved ? 'text-slate-400' : visual.textColor
@@ -1045,32 +1409,63 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         >
                           {visual.label}
                         </span>
-                        {!isResolved && priority === 'alta' && (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-bold uppercase tracking-wide shrink-0">
-                            Alta
-                          </span>
-                        )}
-                        {paused && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-semibold shrink-0">
-                            SLA pausado
-                          </span>
-                        )}
-                        {chat.status === 'fechado' && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[9px] font-semibold shrink-0">
-                            <Lock className="w-2.5 h-2.5" />
-                            {chat.resolutionReason
-                              ? RESOLUTION_LABEL[chat.resolutionReason]
-                              : 'Fechado'}
-                          </span>
-                        )}
                         <span className="text-slate-400" aria-hidden="true">·</span>
-                        <span className="text-slate-500 truncate">
-                          {chat.orderStage
-                            ? `Etapa: ${STAGE_LABEL_MAP[chat.orderStage]}`
-                            : STATUS_LABEL[chat.status]}
-                          {chat.customerCity ? ` · ${chat.customerCity}` : ''}
-                        </span>
+
+                        {bucket === 'fila' && (
+                          <span className="inline-flex items-center gap-1 text-sky-700 font-medium truncate">
+                            <Bot className="w-3 h-3 shrink-0" />
+                            <span>
+                              {chat.status === 'bot' ? 'Somente bot' : 'Aguardando 1º contato'}
+                            </span>
+                          </span>
+                        )}
+
+                        {bucket === 'abertas' && chat.returnedFromClosedQuote && (
+                          <span className="inline-flex items-center gap-1 text-rose-700 font-semibold truncate">
+                            <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                            <span>Prioridade · Retorno orçamento</span>
+                          </span>
+                        )}
+
+                        {bucket === 'abertas' && !chat.returnedFromClosedQuote && (
+                          <span
+                            className={`truncate font-medium ${
+                              priority === 'alta' ? 'text-rose-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {priority === 'alta'
+                              ? 'Prioridade alta'
+                              : chat.orderStage
+                              ? `Etapa: ${STAGE_LABEL_MAP[chat.orderStage]}`
+                              : 'Em contato humano'}
+                          </span>
+                        )}
+
+                        {bucket === 'aguardando' && (
+                          <span className="inline-flex items-center gap-1 text-amber-700 font-semibold font-mono tabular-nums truncate">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>
+                              {remainingMs !== null
+                                ? `Fecha em ${formatCountdownMmSs(remainingMs)}`
+                                : STATUS_LABEL[chat.status]}
+                            </span>
+                          </span>
+                        )}
+
+                        {bucket === 'encerradas' && (
+                          <span className="inline-flex items-center gap-1 text-slate-500 truncate">
+                            {chat.status === 'fechado' && (
+                              <Lock className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>
+                              {chat.resolutionReason
+                                ? RESOLUTION_LABEL[chat.resolutionReason]
+                                : STATUS_LABEL[chat.status]}
+                            </span>
+                          </span>
+                        )}
                       </div>
+
                       {(chat.originQuoteNumber || chat.linkedOrderCode) && (
                         <div className="text-[10px] font-mono text-slate-500 truncate">
                           Origem: {chat.linkedOrderCode || chat.originQuoteNumber}
@@ -1123,9 +1518,14 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
         {/* Center Chat Area */}
         <main
+          onDragOver={handleChatDragOver}
+          onDragLeave={handleChatDragLeave}
+          onDrop={handleChatDrop}
           className={`${
             mobileView === 'chat' ? 'flex' : 'hidden'
-          } md:flex flex-1 flex-col bg-slate-50 min-w-0 min-h-0`}
+          } md:flex relative flex-1 flex-col bg-slate-50 min-w-0 min-h-0 ${
+            isDraggingImage ? 'ring-2 ring-inset ring-amber-500 bg-amber-50/30' : ''
+          }`}
         >
           {activeChat ? (
             <>
@@ -1148,7 +1548,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                     <div className="text-xs text-slate-500 truncate flex items-center gap-1.5">
                       <span
                         className={`font-semibold ${
-                          activeChat.status === 'resolvido'
+                          getQueueBucket(activeChat) === 'encerradas'
                             ? 'text-slate-500'
                             : (INTENT_VISUAL[activeChat.category] ?? INTENT_VISUAL.geral).textColor
                         }`}
@@ -1175,97 +1575,181 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 </button>
               </div>
 
-              {/* Flow Priority, SLA & Lifecycle Actions Bar */}
-              <div className="bg-slate-50/90 border-b border-slate-200 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`px-2 py-0.5 rounded-md font-semibold ${
-                      activeChat.status === 'fechado'
-                        ? 'bg-slate-200 text-slate-700'
-                        : isSlaPaused(activeChat.status)
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-emerald-100 text-emerald-800'
-                    }`}
-                  >
-                    {STATUS_LABEL[activeChat.status]}
-                    {activeChat.resolutionReason
-                      ? ` · ${RESOLUTION_LABEL[activeChat.resolutionReason]}`
-                      : ''}
-                  </span>
-                  {getFlowPriority(activeChat) === 'alta' &&
-                    activeChat.status !== 'resolvido' &&
-                    activeChat.status !== 'fechado' && (
-                      <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold uppercase tracking-wide">
-                        Prioridade Alta
+              {/* 4-Stage Lifecycle Context & Action Bar */}
+              {(() => {
+                const activeBucket = getQueueBucket(activeChat);
+                const activeRemainingMs = getRemainingWaitingMs(activeChat, nowMs);
+                return (
+                  <div className="bg-slate-50/90 border-b border-slate-200 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-600 min-w-0">
+                      <span
+                        className={`font-semibold ${
+                          activeBucket === 'fila'
+                            ? 'text-sky-700'
+                            : activeBucket === 'abertas'
+                            ? activeChat.returnedFromClosedQuote
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                            : activeBucket === 'aguardando'
+                            ? 'text-amber-700'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {BUCKET_LABEL[activeBucket]}
                       </span>
-                    )}
-                  {isSlaPaused(activeChat.status) &&
-                    activeChat.status !== 'resolvido' &&
-                    activeChat.status !== 'fechado' && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-amber-200 text-amber-800 font-medium">
-                        <PauseCircle className="w-3 h-3" />
-                        SLA pausado
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="truncate">
+                        {STATUS_LABEL[activeChat.status]}
+                        {activeChat.resolutionReason
+                          ? ` — ${RESOLUTION_LABEL[activeChat.resolutionReason]}`
+                          : ''}
                       </span>
-                    )}
-                  {(activeChat.originQuoteNumber || activeChat.linkedOrderCode) && (
-                    <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 font-mono">
-                      Origem:{' '}
-                      {activeChat.linkedOrderCode || activeChat.originQuoteNumber}
-                    </span>
-                  )}
-                </div>
 
-                {!activeChat.isLocked &&
-                  activeChat.status !== 'resolvido' &&
-                  activeChat.status !== 'fechado' && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {activeChat.category === 'orcamento' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleConvertToOrder(activeChat)}
-                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <ArrowRightLeft className="w-3 h-3" />
-                          Converter em Pedido
-                        </button>
+                      {activeBucket === 'abertas' && activeChat.returnedFromClosedQuote && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
+                            <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {activeChat.priorityReason || 'Prioridade · Retorno de orçamento'}
+                            </span>
+                          </span>
+                        </>
                       )}
-                      {activeChat.status !== 'aguardando_cliente' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleChangeChatStatus('aguardando_cliente')
-                          }
-                          className="px-2 py-1 rounded-md bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 font-medium inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <PauseCircle className="w-3 h-3 text-amber-600" />
-                          Aguardando cliente
-                        </button>
+
+                      {activeBucket === 'aguardando' && activeRemainingMs !== null && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-700 tabular-nums">
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Encerra pelo bot em {formatCountdownMmSs(activeRemainingMs)}
+                            </span>
+                          </span>
+                        </>
                       )}
-                      {activeChat.category === 'orcamento' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleResolveFlow(activeChat, 'perdido')
-                          }
-                          className="px-2 py-1 rounded-md bg-white hover:bg-rose-50 border border-slate-200 text-rose-700 font-medium cursor-pointer"
-                        >
-                          Perdido
-                        </button>
-                      )}
-                      {(activeChat.category === 'fechar_pedido' ||
-                        activeChat.category === 'pedido') && (
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenComplaint(activeChat)}
-                          className="px-2 py-1 rounded-md bg-white hover:bg-orange-50 border border-orange-200 text-orange-800 font-medium inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <AlertTriangle className="w-3 h-3" />
-                          Abrir Garantia
-                        </button>
+
+                      {(activeChat.originQuoteNumber || activeChat.linkedOrderCode) && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            Origem: {activeChat.linkedOrderCode || activeChat.originQuoteNumber}
+                          </span>
+                        </>
                       )}
                     </div>
-                  )}
-              </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeBucket === 'fila' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartHumanAttendance(activeChat)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>Iniciar atendimento</span>
+                        </button>
+                      )}
+
+                      {activeBucket === 'abertas' && !activeChat.isLocked && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleChangeChatStatus('aguardando_cliente')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Aguardar cliente (15 min)</span>
+                          </button>
+
+                          {activeChat.category === 'orcamento' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleConvertToOrder(activeChat)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <ArrowRightLeft className="w-3 h-3" />
+                              <span>Converter em Pedido</span>
+                            </button>
+                          )}
+
+                          {(activeChat.category === 'fechar_pedido' ||
+                            activeChat.category === 'pedido') && (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenComplaint(activeChat)}
+                              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-orange-50 border border-orange-200 text-orange-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>Abrir Garantia</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleResolveFlow(
+                                activeChat,
+                                activeChat.category === 'orcamento'
+                                  ? 'perdido'
+                                  : 'concluido'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 text-rose-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                          >
+                            {activeChat.category === 'orcamento'
+                              ? 'Encerrar (Perdido)'
+                              : 'Encerrar'}
+                          </button>
+                        </>
+                      )}
+
+                      {activeBucket === 'aguardando' && !activeChat.isLocked && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleSimulate15MinTimeout(activeChat)}
+                            title="Simula 15 minutos sem resposta e envia a mensagem de encerramento do bot"
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <TimerOff className="w-3.5 h-3.5" />
+                            <span>Simular 15 min</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleChangeChatStatus('em_atendimento')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                          >
+                            Voltar para Abertas
+                          </button>
+
+                          {activeChat.category === 'orcamento' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleConvertToOrder(activeChat)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <ArrowRightLeft className="w-3 h-3" />
+                              <span>Converter em Pedido</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {activeBucket === 'encerradas' && !activeChat.isLocked && (
+                        <span className="text-[11px] text-slate-500">
+                          Novo contato entra na Fila · compra do orçamento reabre em Abertas com prioridade
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
                 {activeChat.messages.map((msg, idx) => {
@@ -1448,8 +1932,65 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               ) : (
                 <form
                   onSubmit={handleSendAttendantMessage}
-                  className="bg-white border-t border-slate-200 p-3 sm:p-4 shrink-0"
+                  className="bg-white border-t border-slate-200 p-3 sm:p-4 shrink-0 space-y-2.5"
                 >
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={isUploadingImage}
+                    onChange={handleImageFileInputChange}
+                    className="hidden"
+                    aria-hidden="true"
+                  />
+
+                  {mediaNotice && (
+                    <div role="alert" className="text-xs font-medium text-rose-700">
+                      {mediaNotice}
+                    </div>
+                  )}
+
+                  {isUploadingImage && (
+                    <div role="status" className="text-xs text-slate-600">
+                      Otimizando e enviando foto ao cliente...
+                    </div>
+                  )}
+
+                  {pendingImages.length > 0 && (
+                    <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                      {pendingImages.map((img) => (
+                        <div
+                          key={img.id}
+                          className="relative shrink-0 group rounded-lg border border-slate-200 bg-slate-50 p-1"
+                        >
+                          <img
+                            src={img.previewUrl}
+                            alt={img.name}
+                            className="h-16 w-16 object-cover rounded-md"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePendingImage(img.id)}
+                            aria-label={`Remover ${img.name}`}
+                            title="Remover foto"
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 hover:bg-rose-600 text-white flex items-center justify-center shadow-xs cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                      <div className="text-[11px] text-slate-500 leading-snug shrink-0 pr-2">
+                        <div className="font-medium text-slate-700">
+                          {pendingImages.length === 1
+                            ? '1 foto pronta para envio'
+                            : `${pendingImages.length} fotos prontas para envio`}
+                        </div>
+                        <div>Adicione uma legenda opcional e aperte Enter.</div>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1461,18 +2002,38 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       <span className="hidden sm:inline">Enviar orçamento ERP</span>
                     </button>
 
+                    <button
+                      type="button"
+                      disabled={isUploadingImage}
+                      onClick={() => imageInputRef.current?.click()}
+                      title="Anexar foto (ou cole com Ctrl+V)"
+                      aria-label="Anexar foto"
+                      className="min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                    </button>
+
                     <textarea
+                      ref={composerRef}
                       rows={1}
                       value={draftText}
                       onChange={(e) => handleComposerChange(e.target.value)}
                       onKeyDown={handleComposerKeyDown}
-                      placeholder="Responder ao cliente..."
+                      onPaste={handleComposerPaste}
+                      placeholder={
+                        pendingImages.length > 0
+                          ? 'Adicionar legenda (opcional)...'
+                          : 'Responder ao cliente ou colar foto (Ctrl+V)...'
+                      }
                       className="flex-1 h-11 py-2.5 px-3.5 text-sm leading-5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
                     />
 
                     <button
                       type="submit"
-                      disabled={!draftText.trim()}
+                      disabled={
+                        isUploadingImage ||
+                        (!draftText.trim() && pendingImages.length === 0)
+                      }
                       aria-label="Enviar mensagem"
                       className="min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                     >

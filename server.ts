@@ -172,7 +172,13 @@ interface ChatConversationRecord {
     | 'resolvido'
     | 'fechado';
   priority?: 'alta' | 'normal' | 'baixa';
+  priorityReason?: string;
+  returnedFromClosedQuote?: boolean;
   resolutionReason?: 'convertido' | 'perdido' | 'expirado' | 'concluido';
+  humanContactStartedAt?: string;
+  waitingSince?: string;
+  autoCloseAt?: string;
+  closedAt?: string;
   slaPaused?: boolean;
   slaStartedAt?: string;
   slaPausedAt?: string;
@@ -298,8 +304,14 @@ function buildPixPayload(orderCode: string, amount: number): string {
   return `00020126580014BR.GOV.BCB.PIX0136rotapecas-pix-${cleanCode.toLowerCase()}5204000053039865406${(cents / 100).toFixed(2)}5802BR5915ROTAPECAS AUTO6009SAO PAULO62120508${cleanCode}6304A1B2`;
 }
 
+const WAITING_TIMEOUT_MS = 15 * 60 * 1000;
+
 function minutesAgo(mins: number): string {
   return new Date(Date.now() - mins * 60_000).toISOString();
+}
+
+function minutesFromNow(mins: number): string {
+  return new Date(Date.now() + mins * 60_000).toISOString();
 }
 
 function createInitialOrders(): OrderRecord[] {
@@ -351,6 +363,72 @@ function createInitialVehicles(): Record<string, VehicleRecord[]> {
 function createInitialChats(): ChatConversationRecord[] {
   return [
     {
+      id: 'chat-att-5',
+      uid: 'uid_11991230000',
+      title: 'Cotação rápida · Correia dentada Onix',
+      customerPhone: '(11) 99123-0000',
+      origin: 'facebook',
+      category: 'orcamento',
+      status: 'bot',
+      branch: BRANCHES[1],
+      botStage: 'quote_parts',
+      unreadCount: 1,
+      createdAt: minutesAgo(12),
+      updatedAt: minutesAgo(4),
+      messages: [
+        {
+          id: 'm-att-5a',
+          chatId: 'chat-att-5',
+          author: 'bot',
+          authorName: 'Assistente RotaPeças',
+          text: 'Olá! Seu atendimento foi iniciado. Escolha uma opção ou informe a peça que procura:',
+          timestamp: minutesAgo(12),
+        },
+        {
+          id: 'm-att-5',
+          chatId: 'chat-att-5',
+          author: 'client',
+          authorName: '(11) 99123-0000',
+          text: 'Quanto sai o kit de correia dentada para Onix 1.0 2020?',
+          timestamp: minutesAgo(4),
+        },
+      ],
+    },
+    {
+      id: 'chat-att-4',
+      uid: 'uid_11955443322',
+      title: 'Dúvida · Compatibilidade de amortecedor',
+      customerName: 'Maria Souza',
+      customerPhone: '(11) 95544-3322',
+      customerCity: 'Santo André - SP',
+      origin: 'instagram',
+      category: 'informacoes',
+      status: 'aguardando',
+      branch: BRANCHES[3],
+      botStage: 'human_handoff',
+      unreadCount: 1,
+      createdAt: minutesAgo(16),
+      updatedAt: minutesAgo(7),
+      messages: [
+        {
+          id: 'm-att-4',
+          chatId: 'chat-att-4',
+          author: 'client',
+          authorName: 'Maria Souza',
+          text: 'Vocês aceitam troca se o amortecedor não servir no modelo 2019 e qual o horário de sábado?',
+          timestamp: minutesAgo(8),
+        },
+        {
+          id: 'm-att-4b',
+          chatId: 'chat-att-4',
+          author: 'bot',
+          authorName: 'Assistente RotaPeças',
+          text: 'Solicitação registrada na Fila. Em instantes um atendente iniciará seu atendimento.',
+          timestamp: minutesAgo(7),
+        },
+      ],
+    },
+    {
       id: 'chat-att-1',
       uid: 'uid_11977665544',
       title: 'Lote Freios · Saveiro',
@@ -368,6 +446,8 @@ function createInitialChats(): ChatConversationRecord[] {
       botStage: 'human_handoff',
       unreadCount: 1,
       assignedAttendant: 'Marcos Oliveira',
+      humanContactStartedAt: minutesAgo(10),
+      slaStartedAt: minutesAgo(10),
       createdAt: minutesAgo(18),
       updatedAt: minutesAgo(2),
       messages: [
@@ -380,35 +460,20 @@ function createInitialChats(): ChatConversationRecord[] {
           timestamp: minutesAgo(18),
         },
         {
-          id: 'm-att-1b',
+          id: 'm-att-1a',
           chatId: 'chat-att-1',
           author: 'attendant',
           authorName: 'Marcos Oliveira',
-          text: 'Montei o orçamento para sua análise. Ao aprovar, confirmamos endereço e encaminhamos para separação e conferência:',
+          text: 'Bom dia, Carlos! Já estou consultando o estoque da Filial Campinas para a Saveiro Robust 2021. Prefere marca Cobreq/Fremax ou linha original VW?',
+          timestamp: minutesAgo(10),
+        },
+        {
+          id: 'm-att-1c',
+          chatId: 'chat-att-1',
+          author: 'client',
+          authorName: 'Carlos Mendes (Oficina Alfa)',
+          text: 'Pode cotar Cobreq com disco Fremax ventilado 256mm mesmo.',
           timestamp: minutesAgo(2),
-          quote: {
-            quoteNumber: 'ORC-9042',
-            erpCode: 'ERP-44180',
-            validUntil: 'Hoje até 18:00',
-            status: 'pendente',
-            notes: 'Condição oficina · disponibilidade imediata para separação.',
-            items: [
-              {
-                code: 'COBREQ-N266',
-                description: 'Jogo Pastilha Freio Dianteiro',
-                brand: 'Cobreq',
-                qty: 2,
-                unitPrice: 128.9,
-              },
-              {
-                code: 'FREMAX-BD3890',
-                description: 'Par Disco de Freio Ventilado 256mm',
-                brand: 'Fremax',
-                qty: 2,
-                unitPrice: 284.0,
-              },
-            ],
-          },
         },
       ],
     },
@@ -423,12 +488,17 @@ function createInitialChats(): ChatConversationRecord[] {
       companyName: 'Auto Center Paulista',
       origin: 'whatsapp',
       category: 'orcamento',
-      status: 'em_atendimento',
+      status: 'aguardando_cliente',
       branch: BRANCHES[0],
       vehicleLabel: 'Fiat Ducato 2020',
       botStage: 'human_handoff',
-      unreadCount: 1,
+      unreadCount: 0,
       assignedAttendant: 'Marcos Oliveira',
+      humanContactStartedAt: minutesAgo(19),
+      waitingSince: minutesAgo(5),
+      autoCloseAt: minutesFromNow(10),
+      slaPaused: true,
+      slaPausedAt: minutesAgo(5),
       createdAt: minutesAgo(25),
       updatedAt: minutesAgo(5),
       messages: [
@@ -445,7 +515,7 @@ function createInitialChats(): ChatConversationRecord[] {
           chatId: 'chat-att-2',
           author: 'attendant',
           authorName: 'Marcos Oliveira',
-          text: 'Segue a cotação atualizada da Ducato 2020:',
+          text: 'Segue a cotação atualizada da Ducato 2020. Aguardo sua aprovação para fecharmos:',
           timestamp: minutesAgo(5),
           quote: {
             quoteNumber: 'ORC-9045',
@@ -483,13 +553,18 @@ function createInitialChats(): ChatConversationRecord[] {
       customerAddress: 'Rua das Oficinas, 420 - Mooca, São Paulo - SP',
       origin: 'whatsapp',
       category: 'orcamento',
-      status: 'em_atendimento',
+      status: 'aguardando_cliente',
       branch: BRANCHES[0],
       vehicleId: 'veh-b2c-1',
       vehicleLabel: 'VW Gol Highline 2018 · GTR-8A14',
       botStage: 'human_handoff',
       unreadCount: 0,
       assignedAttendant: 'Camila Santos',
+      humanContactStartedAt: minutesAgo(22),
+      waitingSince: minutesAgo(9),
+      autoCloseAt: minutesFromNow(6),
+      slaPaused: true,
+      slaPausedAt: minutesAgo(9),
       createdAt: minutesAgo(30),
       updatedAt: minutesAgo(9),
       messages: [
@@ -535,53 +610,80 @@ function createInitialChats(): ChatConversationRecord[] {
       ],
     },
     {
-      id: 'chat-att-4',
-      uid: 'uid_11955443322',
-      title: 'Dúvida · Compatibilidade de amortecedor',
-      customerName: 'Maria Souza',
-      customerPhone: '(11) 95544-3322',
-      customerCity: 'Santo André - SP',
-      origin: 'instagram',
-      category: 'informacoes',
-      status: 'aguardando',
-      branch: BRANCHES[3],
+      id: 'chat-att-6',
+      uid: 'uid_11944332211',
+      title: 'Kit Embreagem · HB20 2020',
+      customerName: 'Rafael Costa',
+      customerPhone: '(11) 94433-2211',
+      customerCity: 'São Paulo - SP',
+      customerAddress: 'Rua Voluntários da Pátria, 1200 - Santana, São Paulo - SP',
+      origin: 'whatsapp',
+      category: 'orcamento',
+      status: 'resolvido',
+      resolutionReason: 'expirado',
+      branch: BRANCHES[0],
+      vehicleLabel: 'Hyundai HB20 1.0 2020',
       botStage: 'human_handoff',
       unreadCount: 0,
       assignedAttendant: 'Marcos Oliveira',
-      createdAt: minutesAgo(45),
-      updatedAt: minutesAgo(16),
+      humanContactStartedAt: minutesAgo(38),
+      closedAt: minutesAgo(3),
+      slaPaused: true,
+      slaPausedAt: minutesAgo(3),
+      createdAt: minutesAgo(42),
+      updatedAt: minutesAgo(3),
       messages: [
         {
-          id: 'm-att-4',
-          chatId: 'chat-att-4',
+          id: 'm-att-6a',
+          chatId: 'chat-att-6',
           author: 'client',
-          authorName: 'Maria Souza',
-          text: 'Vocês aceitam troca se a peça não servir no modelo 2019 e qual o horário de sábado?',
-          timestamp: minutesAgo(16),
+          authorName: 'Rafael Costa',
+          text: 'Oi, vocês têm kit de embreagem Luk para HB20 1.0 2020?',
+          timestamp: minutesAgo(42),
         },
-      ],
-    },
-    {
-      id: 'chat-att-5',
-      uid: 'uid_11991230000',
-      title: 'Cotação rápida · Correia dentada Onix',
-      customerPhone: '(11) 99123-0000',
-      origin: 'facebook',
-      category: 'orcamento',
-      status: 'aguardando',
-      branch: BRANCHES[1],
-      botStage: 'human_handoff',
-      unreadCount: 0,
-      createdAt: minutesAgo(60),
-      updatedAt: minutesAgo(22),
-      messages: [
         {
-          id: 'm-att-5',
-          chatId: 'chat-att-5',
-          author: 'client',
-          authorName: '(11) 99123-0000',
-          text: 'Quanto sai o kit de correia dentada para Onix 1.0?',
-          timestamp: minutesAgo(22),
+          id: 'm-att-6b',
+          chatId: 'chat-att-6',
+          author: 'attendant',
+          authorName: 'Marcos Oliveira',
+          text: 'Olá Rafael! Temos a pronta entrega. Segue o orçamento para sua aprovação:',
+          timestamp: minutesAgo(18),
+          quote: {
+            quoteNumber: 'ORC-9021',
+            erpCode: 'ERP-44095',
+            validUntil: 'Hoje até 18:00',
+            status: 'pendente',
+            notes: 'Kit completo (platô, disco e rolamento).',
+            items: [
+              {
+                code: 'LUK-620329900',
+                description: 'Kit Embreagem Completo HB20 1.0',
+                brand: 'LuK',
+                qty: 1,
+                unitPrice: 649.9,
+              },
+            ],
+          },
+        },
+        {
+          id: 'm-att-6c',
+          chatId: 'chat-att-6',
+          author: 'bot',
+          authorName: 'Assistente RotaPeças',
+          text: 'Encerramos este atendimento por inatividade após 15 minutos de espera. Seu orçamento ORC-9021 continua salvo aqui! Se quiser continuar e comprar este orçamento, toque no botão abaixo para ter prioridade na aba Abertas; para um novo assunto, basta enviar uma mensagem para entrar novamente na Fila.',
+          timestamp: minutesAgo(3),
+          quickReplies: [
+            {
+              id: 'qr-reopen-buy-6',
+              label: 'Continuar e comprar orçamento',
+              value: '__RESUME_CLOSED_QUOTE__',
+            },
+            {
+              id: 'qr-reopen-new-6',
+              label: 'Novo atendimento',
+              value: 'Novo orçamento',
+            },
+          ],
         },
       ],
     },
@@ -593,6 +695,146 @@ let ordersStore: OrderRecord[] = loadOrdersFromDb<OrderRecord>();
 let chatsStore: ChatConversationRecord[] = loadChatsFromDb(createInitialChats);
 let vehiclesStore: Record<string, VehicleRecord[]> = { ...createInitialVehicles(), ...loadVehicleListsFromDb<VehicleRecord>() };
 let typingStore: Record<string, { authorName: string; expiresAt: number }> = {};
+
+function getLatestQuoteInChat(chat: ChatConversationRecord) {
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    const q = chat.messages[i].quote;
+    if (q) return q;
+  }
+  return undefined;
+}
+
+function isQuotePurchaseIntent(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === '__resume_closed_quote__') return true;
+  const keywords = [
+    'comprar',
+    'continuar',
+    'fechar orçamento',
+    'fechar orcamento',
+    'aprovar',
+    'aprovo',
+    'quero o orçamento',
+    'quero o orcamento',
+    'fechar pedido',
+    'efetuar pedido',
+    'vou levar',
+    'vou ficar',
+    'pode faturar',
+    'seguir com o orçamento',
+    'seguir com o orcamento',
+    'retomar orçamento',
+    'retomar orcamento',
+    'aceito o orçamento',
+    'aceito o orcamento',
+  ];
+  return keywords.some((kw) => normalized.includes(kw));
+}
+
+function closeChatByInactivityTimeout(chatIdx: number): ChatConversationRecord {
+  const current = chatsStore[chatIdx];
+  const now = new Date().toISOString();
+  const latestQuote = getLatestQuoteInChat(current);
+
+  const botCloseMessage: ChatMessageRecord = {
+    id: `msg-timeout-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    chatId: current.id,
+    author: 'bot',
+    authorName: 'Assistente RotaPeças',
+    text: latestQuote
+      ? `Encerramos este atendimento por inatividade após 15 minutos de espera. Seu orçamento ${latestQuote.quoteNumber} continua salvo aqui! Se quiser continuar e comprar este orçamento, toque no botão abaixo para ter prioridade na aba Abertas; para um novo assunto, basta enviar uma mensagem para entrar novamente na Fila.`
+      : 'Encerramos este atendimento por inatividade após 15 minutos de espera. Sempre que precisar, envie uma nova mensagem para entrar novamente na Fila de atendimento.',
+    timestamp: now,
+    quickReplies: latestQuote
+      ? [
+          {
+            id: `qr-reopen-buy-${Date.now()}`,
+            label: 'Continuar e comprar orçamento',
+            value: '__RESUME_CLOSED_QUOTE__',
+          },
+          {
+            id: `qr-reopen-new-${Date.now()}`,
+            label: 'Novo atendimento',
+            value: 'Novo orçamento',
+          },
+        ]
+      : [
+          {
+            id: `qr-reopen-new-${Date.now()}`,
+            label: 'Iniciar novo atendimento',
+            value: 'Novo orçamento',
+          },
+        ],
+  };
+
+  const updated: ChatConversationRecord = {
+    ...current,
+    status: 'resolvido',
+    resolutionReason: 'expirado',
+    returnedFromClosedQuote: false,
+    priorityReason: undefined,
+    waitingSince: undefined,
+    autoCloseAt: undefined,
+    closedAt: now,
+    slaPaused: true,
+    slaPausedAt: now,
+    updatedAt: now,
+    messages: [...current.messages, botCloseMessage],
+  };
+
+  chatsStore[chatIdx] = updated;
+  saveChatToDb(updated);
+  return updated;
+}
+
+function expireWaitingChatsIfNeeded(): void {
+  const nowMs = Date.now();
+  for (let i = 0; i < chatsStore.length; i++) {
+    const chat = chatsStore[i];
+    if (chat.status !== 'aguardando_cliente') continue;
+    const deadlineMs = chat.autoCloseAt
+      ? new Date(chat.autoCloseAt).getTime()
+      : chat.waitingSince
+      ? new Date(chat.waitingSince).getTime() + WAITING_TIMEOUT_MS
+      : null;
+    if (deadlineMs !== null && deadlineMs <= nowMs) {
+      closeChatByInactivityTimeout(i);
+    }
+  }
+}
+
+function normalizeLoadedChats(): void {
+  for (let i = 0; i < chatsStore.length; i++) {
+    const chat = chatsStore[i];
+    let changed = false;
+    const next = { ...chat };
+
+    if (!next.humanContactStartedAt && next.status === 'em_atendimento') {
+      const firstHuman = next.messages.find((m) => m.author === 'attendant');
+      if (firstHuman) {
+        next.humanContactStartedAt = firstHuman.timestamp;
+        changed = true;
+      }
+    }
+
+    if (next.status === 'aguardando_cliente' && !next.autoCloseAt) {
+      const baseIso = next.waitingSince || next.slaPausedAt || next.updatedAt;
+      const baseMs = new Date(baseIso).getTime();
+      next.waitingSince = baseIso;
+      next.autoCloseAt = new Date(baseMs + WAITING_TIMEOUT_MS).toISOString();
+      changed = true;
+    }
+
+    if (changed) {
+      chatsStore[i] = next;
+      saveChatToDb(next);
+    }
+  }
+  expireWaitingChatsIfNeeded();
+}
+
+normalizeLoadedChats();
 
 function getActiveTyping(): Record<string, { authorName: string; expiresAt: number }> {
   const now = Date.now();
@@ -814,11 +1056,15 @@ async function startServer() {
   });
 
   // ==========================================================
-  // TEMPORARY AUDIO MEDIA (Disk + SQLite 24h TTL)
+  // TEMPORARY AUDIO MEDIA (Disk + SQLite 24h TTL) & 15-MIN WAITING AUTO-CLOSE
   // ==========================================================
   setInterval(() => {
     cleanupExpiredMedia();
   }, 60 * 1000);
+
+  setInterval(() => {
+    expireWaitingChatsIfNeeded();
+  }, 5 * 1000);
 
   app.post(
     '/api/chats/:chatId/audio',
@@ -953,12 +1199,14 @@ async function startServer() {
   // CHATS, MESSAGES, TYPING & VEHICLES (Server Memory Store)
   // ==========================================================
   app.get('/api/chats', (req: Request, res: Response) => {
+    expireWaitingChatsIfNeeded();
     const uid = typeof req.query.uid === 'string' ? req.query.uid : undefined;
     const filtered = uid ? chatsStore.filter((c) => c.uid === uid) : chatsStore;
     res.json({ chats: filtered, typing: getActiveTyping() });
   });
 
   app.get('/api/chats/:chatId', (req: Request, res: Response) => {
+    expireWaitingChatsIfNeeded();
     const chatId = decodeURIComponent(String(req.params.chatId));
     const found = chatsStore.find((c) => c.id === chatId);
     if (!found) {
@@ -1059,6 +1307,7 @@ async function startServer() {
   });
 
   app.patch('/api/chats/:chatId', (req: Request, res: Response) => {
+    expireWaitingChatsIfNeeded();
     const chatId = decodeURIComponent(String(req.params.chatId));
     const idx = chatsStore.findIndex((c) => c.id === chatId);
     if (idx < 0) {
@@ -1069,6 +1318,9 @@ async function startServer() {
     const current = chatsStore[idx];
     const now = new Date().toISOString();
     const nextStatus = patch.status ?? current.status;
+    const isNowWaiting = nextStatus === 'aguardando_cliente';
+    const isNowClosed = nextStatus === 'resolvido' || nextStatus === 'fechado';
+    const isNowOpen = nextStatus === 'em_atendimento';
     const shouldPauseSla =
       nextStatus === 'aguardando_cliente' ||
       nextStatus === 'aguardando_pagamento' ||
@@ -1077,9 +1329,11 @@ async function startServer() {
       nextStatus === 'fechado';
     const nextPriority =
       patch.priority ??
-      (patch.category === 'fechar_pedido' ||
-      patch.category === 'reclamacao' ||
-      patch.category === 'cancelamento'
+      (patch.returnedFromClosedQuote || current.returnedFromClosedQuote
+        ? 'alta'
+        : patch.category === 'fechar_pedido' ||
+          patch.category === 'reclamacao' ||
+          patch.category === 'cancelamento'
         ? 'alta'
         : patch.category === 'pedido'
         ? 'baixa'
@@ -1091,6 +1345,30 @@ async function startServer() {
       id: current.id,
       messages: current.messages,
       priority: nextPriority,
+      humanContactStartedAt: isNowOpen
+        ? patch.humanContactStartedAt || current.humanContactStartedAt || now
+        : patch.humanContactStartedAt !== undefined
+        ? patch.humanContactStartedAt
+        : current.humanContactStartedAt,
+      waitingSince: isNowWaiting
+        ? patch.waitingSince || current.waitingSince || now
+        : undefined,
+      autoCloseAt: isNowWaiting
+        ? patch.autoCloseAt ||
+          current.autoCloseAt ||
+          new Date(Date.now() + WAITING_TIMEOUT_MS).toISOString()
+        : undefined,
+      closedAt: isNowClosed ? patch.closedAt || current.closedAt || now : undefined,
+      returnedFromClosedQuote:
+        isNowWaiting || isNowClosed
+          ? false
+          : patch.returnedFromClosedQuote ?? current.returnedFromClosedQuote,
+      priorityReason:
+        isNowWaiting || isNowClosed
+          ? undefined
+          : patch.priorityReason !== undefined
+          ? patch.priorityReason
+          : current.priorityReason,
       slaPaused: shouldPauseSla,
       slaPausedAt: shouldPauseSla ? current.slaPausedAt || now : undefined,
       slaStartedAt: !shouldPauseSla ? current.slaStartedAt || now : current.slaStartedAt,
@@ -1102,6 +1380,7 @@ async function startServer() {
   });
 
   app.post('/api/chats/:chatId/messages', (req: Request, res: Response) => {
+    expireWaitingChatsIfNeeded();
     const chatId = decodeURIComponent(String(req.params.chatId));
     let idx = chatsStore.findIndex((c) => c.id === chatId);
     if (idx < 0) {
@@ -1113,6 +1392,7 @@ async function startServer() {
       message?: ChatMessageRecord;
       chatPatch?: Partial<ChatConversationRecord>;
       incrementUnread?: boolean;
+      reopenIntent?: 'resume_quote' | 'new_contact';
     };
     if (!body.message || !body.message.id || !body.message.text) {
       res.status(400).json({ error: 'Mensagem inválida.' });
@@ -1136,19 +1416,159 @@ async function startServer() {
     const current = chatsStore[idx];
     const now = body.message.timestamp || new Date().toISOString();
     const alreadyExists = current.messages.some((m) => m.id === body.message!.id);
-    const messages = alreadyExists
-      ? current.messages
+    const messages: ChatMessageRecord[] = alreadyExists
+      ? [...current.messages]
       : [...current.messages, { ...body.message, chatId: current.id }];
 
     const patch = body.chatPatch || {};
-    // Golden Rule #3: Client reply while aguardando_cliente reopens chat for the same attendant & resumes SLA
-    const shouldReopenFromWaiting =
-      body.message.author === 'client' &&
-      current.status === 'aguardando_cliente' &&
-      !patch.status;
-    const nextStatus = shouldReopenFromWaiting
-      ? 'em_atendimento'
-      : patch.status ?? current.status;
+    const wasClosed =
+      current.status === 'resolvido' || current.status === 'fechado';
+    const latestQuote = getLatestQuoteInChat(current);
+
+    let nextStatus: ChatConversationRecord['status'] =
+      patch.status ?? current.status;
+    let nextCategory: ChatConversationRecord['category'] =
+      patch.category ?? current.category;
+    let nextPriority = patch.priority ?? current.priority;
+    let nextPriorityReason = patch.priorityReason ?? current.priorityReason;
+    let nextReturnedFromClosedQuote =
+      patch.returnedFromClosedQuote ?? current.returnedFromClosedQuote;
+    let nextResolutionReason =
+      patch.resolutionReason !== undefined
+        ? patch.resolutionReason
+        : current.resolutionReason;
+    let nextAssignedAttendant =
+      patch.assignedAttendant !== undefined
+        ? patch.assignedAttendant
+        : current.assignedAttendant;
+    let nextHumanContactStartedAt =
+      patch.humanContactStartedAt ?? current.humanContactStartedAt;
+    let nextWaitingSince = current.waitingSince;
+    let nextAutoCloseAt = current.autoCloseAt;
+    let nextClosedAt = current.closedAt;
+    let nextBotStage = patch.botStage ?? current.botStage;
+    let reopenedTo: 'fila' | 'abertas' | undefined;
+
+    if (body.message.author === 'attendant') {
+      // First human contact moves Fila -> Abertas; sending a quote moves automatically -> Aguardando (15 min)
+      nextHumanContactStartedAt = nextHumanContactStartedAt || now;
+      nextAssignedAttendant = nextAssignedAttendant || body.message.authorName;
+      nextClosedAt = undefined;
+      nextResolutionReason = undefined;
+      nextBotStage = patch.botStage ?? 'human_handoff';
+
+      if (body.message.quote && !patch.status) {
+        nextStatus = 'aguardando_cliente';
+        nextWaitingSince = now;
+        nextAutoCloseAt = new Date(Date.now() + WAITING_TIMEOUT_MS).toISOString();
+        nextReturnedFromClosedQuote = false;
+        nextPriorityReason = undefined;
+      } else {
+        nextStatus = patch.status ?? 'em_atendimento';
+        if (nextStatus === 'aguardando_cliente') {
+          nextWaitingSince = current.waitingSince || now;
+          nextAutoCloseAt =
+            current.autoCloseAt ||
+            new Date(Date.now() + WAITING_TIMEOUT_MS).toISOString();
+          nextReturnedFromClosedQuote = false;
+          nextPriorityReason = undefined;
+        } else {
+          nextWaitingSince = undefined;
+          nextAutoCloseAt = undefined;
+        }
+      }
+    } else if (body.message.author === 'client') {
+      if (wasClosed && !current.isLocked) {
+        const wantsBuyQuote =
+          Boolean(latestQuote) &&
+          (body.reopenIntent === 'resume_quote' ||
+            isQuotePurchaseIntent(body.message.text));
+
+        nextResolutionReason = undefined;
+        nextClosedAt = undefined;
+        nextWaitingSince = undefined;
+        nextAutoCloseAt = undefined;
+
+        if (wantsBuyQuote && latestQuote) {
+          // Rule: Customer returns from Encerradas wanting to buy/continue the quote -> Priority in Abertas!
+          nextStatus = 'em_atendimento';
+          nextCategory = 'fechar_pedido';
+          nextPriority = 'alta';
+          nextReturnedFromClosedQuote = true;
+          nextPriorityReason = `Retorno de orçamento encerrado (${latestQuote.quoteNumber})`;
+          nextBotStage = 'human_handoff';
+          reopenedTo = 'abertas';
+
+          messages.push({
+            id: `msg-reopen-prio-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            chatId: current.id,
+            author: 'bot',
+            authorName: 'Assistente RotaPeças',
+            text: `Atendimento retomado com prioridade na aba Abertas para concluir o orçamento ${latestQuote.quoteNumber}! Um atendente já recebeu o alerta prioritário. Se quiser adiantar, você também pode clicar em "Aprovar" no orçamento acima.`,
+            timestamp: new Date(Date.now() + 20).toISOString(),
+          });
+        } else {
+          // Rule: Customer contacts again after closure (general/new topic) -> Enters Fila!
+          nextStatus = 'aguardando';
+          nextAssignedAttendant = undefined;
+          nextHumanContactStartedAt = undefined;
+          nextPriority = 'normal';
+          nextReturnedFromClosedQuote = false;
+          nextPriorityReason = undefined;
+          nextBotStage = 'human_handoff';
+          reopenedTo = 'fila';
+
+          messages.push({
+            id: `msg-reopen-queue-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            chatId: current.id,
+            author: 'bot',
+            authorName: 'Assistente RotaPeças',
+            text: latestQuote
+              ? `Olá novamente! Como seu atendimento anterior foi encerrado, colocamos sua nova mensagem na Fila. Caso queira continuar e comprar o orçamento ${latestQuote.quoteNumber} com prioridade, toque no botão abaixo:`
+              : 'Olá novamente! Como seu atendimento anterior foi encerrado, colocamos sua mensagem na Fila para um atendente iniciar um novo atendimento.',
+            timestamp: new Date(Date.now() + 20).toISOString(),
+            quickReplies: latestQuote
+              ? [
+                  {
+                    id: `qr-jump-prio-${Date.now()}`,
+                    label: `Comprar orçamento ${latestQuote.quoteNumber} (Prioridade)`,
+                    value: '__RESUME_CLOSED_QUOTE__',
+                  },
+                ]
+              : undefined,
+          });
+        }
+      } else if (
+        (current.status === 'aguardando_cliente' ||
+          current.status === 'aguardando_pagamento') &&
+        !patch.status
+      ) {
+        // Customer replied while in Aguardando -> reopens in Abertas with same attendant
+        nextStatus = 'em_atendimento';
+        nextWaitingSince = undefined;
+        nextAutoCloseAt = undefined;
+      } else if (patch.status === 'aguardando_cliente') {
+        nextWaitingSince = current.waitingSince || now;
+        nextAutoCloseAt =
+          current.autoCloseAt ||
+          new Date(Date.now() + WAITING_TIMEOUT_MS).toISOString();
+      } else if (
+        patch.status === 'em_atendimento' ||
+        patch.status === 'bot' ||
+        patch.status === 'aguardando'
+      ) {
+        nextWaitingSince = undefined;
+        nextAutoCloseAt = undefined;
+      }
+    } else if (body.message.author === 'bot') {
+      if (patch.status === 'aguardando_cliente') {
+        nextWaitingSince = current.waitingSince || now;
+        nextAutoCloseAt =
+          current.autoCloseAt ||
+          new Date(Date.now() + WAITING_TIMEOUT_MS).toISOString();
+      }
+    }
+
     const shouldPauseSla =
       nextStatus === 'aguardando_cliente' ||
       nextStatus === 'aguardando_pagamento' ||
@@ -1160,7 +1580,18 @@ async function startServer() {
       ...current,
       ...patch,
       id: current.id,
+      category: nextCategory,
       status: nextStatus,
+      priority: nextPriority,
+      priorityReason: nextPriorityReason,
+      returnedFromClosedQuote: nextReturnedFromClosedQuote,
+      resolutionReason: nextResolutionReason,
+      assignedAttendant: nextAssignedAttendant,
+      humanContactStartedAt: nextHumanContactStartedAt,
+      waitingSince: nextWaitingSince,
+      autoCloseAt: nextAutoCloseAt,
+      closedAt: nextClosedAt,
+      botStage: nextBotStage,
       slaPaused: shouldPauseSla,
       slaPausedAt: shouldPauseSla ? current.slaPausedAt || now : undefined,
       slaStartedAt: !shouldPauseSla ? current.slaStartedAt || now : current.slaStartedAt,
@@ -1174,7 +1605,117 @@ async function startServer() {
     chatsStore[idx] = updated;
     saveChatToDb(updated);
     delete typingStore[current.id];
-    res.status(201).json({ chat: updated, message: body.message });
+    res.status(201).json({ chat: updated, message: body.message, reopenedTo });
+  });
+
+  app.post('/api/chats/:chatId/expire-timeout', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const idx = chatsStore.findIndex((c) => c.id === chatId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+    const updated = closeChatByInactivityTimeout(idx);
+    res.json({ chat: updated });
+  });
+
+  app.post('/api/chats/:chatId/reopen', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const idx = chatsStore.findIndex((c) => c.id === chatId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+    const current = chatsStore[idx];
+    const { intent, senderName } = (req.body || {}) as {
+      intent?: 'resume_quote' | 'new_contact';
+      senderName?: string;
+    };
+    const now = new Date().toISOString();
+    const clientLabel = senderName || current.customerName || current.customerPhone || 'Cliente';
+    const latestQuote = getLatestQuoteInChat(current);
+
+    if (intent === 'resume_quote' && latestQuote) {
+      const clientMsg: ChatMessageRecord = {
+        id: `msg-cli-resume-${Date.now()}`,
+        chatId: current.id,
+        author: 'client',
+        authorName: clientLabel,
+        text: `Quero continuar e comprar o orçamento ${latestQuote.quoteNumber}.`,
+        timestamp: now,
+      };
+      const botMsg: ChatMessageRecord = {
+        id: `msg-bot-resume-${Date.now() + 1}`,
+        chatId: current.id,
+        author: 'bot',
+        authorName: 'Assistente RotaPeças',
+        text: `Atendimento retomado com prioridade na aba Abertas para o orçamento ${latestQuote.quoteNumber}! Um atendente já recebeu o alerta prioritário. Se preferir, você também pode aprovar o cartão do orçamento acima para confirmar endereço e pagamento.`,
+        timestamp: new Date(Date.now() + 20).toISOString(),
+      };
+      const updated: ChatConversationRecord = {
+        ...current,
+        status: 'em_atendimento',
+        category: 'fechar_pedido',
+        priority: 'alta',
+        returnedFromClosedQuote: true,
+        priorityReason: `Retorno de orçamento encerrado (${latestQuote.quoteNumber})`,
+        resolutionReason: undefined,
+        closedAt: undefined,
+        waitingSince: undefined,
+        autoCloseAt: undefined,
+        slaPaused: false,
+        slaStartedAt: now,
+        slaPausedAt: undefined,
+        botStage: 'human_handoff',
+        unreadCount: current.unreadCount + 1,
+        updatedAt: now,
+        messages: [...current.messages, clientMsg, botMsg],
+      };
+      chatsStore[idx] = updated;
+      saveChatToDb(updated);
+      res.json({ chat: updated });
+      return;
+    }
+
+    const clientMsg: ChatMessageRecord = {
+      id: `msg-cli-new-${Date.now()}`,
+      chatId: current.id,
+      author: 'client',
+      authorName: clientLabel,
+      text: 'Olá, gostaria de iniciar um novo atendimento.',
+      timestamp: now,
+    };
+    const botMsg: ChatMessageRecord = {
+      id: `msg-bot-new-${Date.now() + 1}`,
+      chatId: current.id,
+      author: 'bot',
+      authorName: 'Assistente RotaPeças',
+      text: 'Bem-vindo de volta! Seu contato entrou novamente na Fila. Em breve um atendente fará o primeiro contato.',
+      timestamp: new Date(Date.now() + 20).toISOString(),
+    };
+    const updated: ChatConversationRecord = {
+      ...current,
+      status: 'aguardando',
+      assignedAttendant: undefined,
+      humanContactStartedAt: undefined,
+      priority: 'normal',
+      returnedFromClosedQuote: false,
+      priorityReason: undefined,
+      resolutionReason: undefined,
+      closedAt: undefined,
+      waitingSince: undefined,
+      autoCloseAt: undefined,
+      slaPaused: false,
+      slaStartedAt: now,
+      slaPausedAt: undefined,
+      botStage: 'human_handoff',
+      unreadCount: current.unreadCount + 1,
+      updatedAt: now,
+      messages: [...current.messages, clientMsg, botMsg],
+    };
+    chatsStore[idx] = updated;
+    saveChatToDb(updated);
+    res.json({ chat: updated });
   });
 
   // ==========================================================
@@ -1388,6 +1929,11 @@ async function startServer() {
       status: isConverted ? 'fechado' : 'resolvido',
       resolutionReason: effectiveReason,
       isLocked: isConverted ? true : current.isLocked,
+      waitingSince: undefined,
+      autoCloseAt: undefined,
+      returnedFromClosedQuote: false,
+      priorityReason: undefined,
+      closedAt: now,
       slaPaused: true,
       slaPausedAt: now,
       updatedAt: now,
@@ -1441,12 +1987,25 @@ async function startServer() {
       });
 
       const patch = body.chatPatch || {};
+      const now = patch.updatedAt || new Date().toISOString();
+      const reopenedToOpen = patch.status === 'em_atendimento';
       const updated: ChatConversationRecord = {
         ...current,
         ...patch,
         id: current.id,
+        ...(reopenedToOpen
+          ? {
+              resolutionReason: undefined,
+              closedAt: undefined,
+              waitingSince: undefined,
+              autoCloseAt: undefined,
+              slaPaused: false,
+              slaPausedAt: undefined,
+              slaStartedAt: current.slaStartedAt || now,
+            }
+          : {}),
         messages,
-        updatedAt: patch.updatedAt || new Date().toISOString(),
+        updatedAt: now,
       };
       chatsStore[idx] = updated;
       saveChatToDb(updated);

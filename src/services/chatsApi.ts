@@ -66,14 +66,19 @@ export async function appendChatMessage(
   chatId: string,
   message: ChatMessage,
   chatPatch?: Partial<ChatConversation>,
-  incrementUnread?: boolean
-): Promise<{ chat: ChatConversation; message: ChatMessage }> {
+  incrementUnread?: boolean,
+  reopenIntent?: 'resume_quote' | 'new_contact'
+): Promise<{
+  chat: ChatConversation;
+  message: ChatMessage;
+  reopenedTo?: 'fila' | 'abertas';
+}> {
   const res = await fetch(
     `/api/chats/${encodeURIComponent(chatId)}/messages`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, chatPatch, incrementUnread }),
+      body: JSON.stringify({ message, chatPatch, incrementUnread, reopenIntent }),
     }
   );
   if (!res.ok) {
@@ -82,6 +87,7 @@ export async function appendChatMessage(
   return (await res.json()) as {
     chat: ChatConversation;
     message: ChatMessage;
+    reopenedTo?: 'fila' | 'abertas';
   };
 }
 
@@ -229,6 +235,45 @@ export async function resolveChatWithReason(
   );
   if (!res.ok) {
     throw new Error('Falha ao encerrar atendimento.');
+  }
+  const data = (await res.json()) as { chat: ChatConversation };
+  return data.chat;
+}
+
+export async function expireWaitingChatNow(
+  chatId: string
+): Promise<ChatConversation> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/expire-timeout`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Falha ao encerrar atendimento por tempo de espera.');
+  }
+  const data = (await res.json()) as { chat: ChatConversation };
+  return data.chat;
+}
+
+export async function reopenClosedChat(
+  chatId: string,
+  intent: 'resume_quote' | 'new_contact',
+  senderName?: string
+): Promise<ChatConversation> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/reopen`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ intent, senderName }),
+    }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Falha ao reabrir atendimento.');
   }
   const data = (await res.json()) as { chat: ChatConversation };
   return data.chat;

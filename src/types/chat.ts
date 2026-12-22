@@ -197,6 +197,8 @@ export interface ChatMessage {
   orderCardCode?: string;
 }
 
+export type QueueBucket = 'fila' | 'abertas' | 'aguardando' | 'encerradas';
+
 export interface ChatConversation {
   id: string;
   uid: string;
@@ -217,7 +219,13 @@ export interface ChatConversation {
   category: ChatCategory;
   status: ChatStatus;
   priority?: FlowPriority;
+  priorityReason?: string;
+  returnedFromClosedQuote?: boolean;
   resolutionReason?: ResolutionReason;
+  humanContactStartedAt?: string;
+  waitingSince?: string;
+  autoCloseAt?: string;
+  closedAt?: string;
   slaPaused?: boolean;
   slaStartedAt?: string;
   slaPausedAt?: string;

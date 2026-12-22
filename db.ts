@@ -286,9 +286,7 @@ interface StoredChatLike {
     authorName: string;
     text: string;
     timestamp: string;
-    [key: string]: unknown;
   }>;
-  [key: string]: unknown;
 }
 
 export function saveChatToDb(chat: StoredChatLike): void {

@@ -38,6 +38,7 @@ import {
   findOrCreateChat,
   patchChat,
   patchChatMessage,
+  reopenClosedChat,
   sendTypingStatus,
 } from '../services/chatsApi';
 import {
@@ -171,6 +172,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const [mediaNotice, setMediaNotice] = useState('');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [showBrowserCamera, setShowBrowserCamera] = useState(false);
+  const [reopeningQuote, setReopeningQuote] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const routeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -432,6 +434,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     setActiveChat(optimisticChat);
     void sendTypingStatus(targetChat.id, null);
 
+    let reopenedTo: 'fila' | 'abertas' | undefined;
     try {
       const saved = await appendChatMessage(
         targetChat.id,
@@ -439,6 +442,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         undefined,
         true
       );
+      reopenedTo = saved.reopenedTo;
       setActiveChat(saved.chat);
     } catch {
       if (imageUrl || audioUrl) {
@@ -447,6 +451,11 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         return;
       }
       // Keep optimistic UI for text messages.
+    }
+
+    // Server already appended the bot reopen confirmation (Fila or Priority Abertas)
+    if (reopenedTo) {
+      return;
     }
 
     // If the conversation is already handed off to a REAL attendant and the user
@@ -611,9 +620,40 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     duvidas: 'Dúvidas',
   };
 
+  const handleReopenClosedQuote = async () => {
+    if (!activeChat || !session || reopeningQuote) return;
+    setReopeningQuote(true);
+    try {
+      const senderLabel = session.isAnonymous
+        ? formatPhoneDisplay(session.contact)
+        : session.name;
+      const reopened = await reopenClosedChat(
+        activeChat.id,
+        'resume_quote',
+        senderLabel
+      );
+      setActiveChat(reopened);
+    } catch {
+      setMediaNotice(
+        'Não foi possível retomar o orçamento agora. Tente novamente.'
+      );
+    } finally {
+      setReopeningQuote(false);
+    }
+  };
+
   const handleSwitchRoute = async (route: ClientRoute) => {
     setShowRouteMenu(false);
     if (!session || !activeChat) return;
+
+    const isClosedReopenable =
+      (activeChat.status === 'resolvido' || activeChat.status === 'fechado') &&
+      !activeChat.isLocked;
+    const hasExistingQuote = activeChat.messages.some((m) => Boolean(m.quote));
+    if (isClosedReopenable && route === 'efetuar_pedido' && hasExistingQuote) {
+      await handleReopenClosedQuote();
+      return;
+    }
 
     const now = new Date().toISOString();
     const senderLabel = session.isAnonymous
@@ -881,13 +921,27 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       const senderLabel = session.isAnonymous
         ? formatPhoneDisplay(session.contact)
         : session.name;
+      const wasClosed =
+        activeChat.status === 'resolvido' || activeChat.status === 'fechado';
+      const openPatch: Partial<ChatConversation> = wasClosed
+        ? {
+            category: 'fechar_pedido',
+            status: 'em_atendimento',
+            priority: 'alta',
+            returnedFromClosedQuote: true,
+            priorityReason: `Retorno de orçamento encerrado (${quote.quoteNumber})`,
+          }
+        : {
+            category: 'fechar_pedido',
+            status: 'em_atendimento',
+          };
 
       try {
         await patchChatMessage(
           activeChat.id,
           messageId,
           { quote: updatedQuote },
-          { category: 'fechar_pedido', status: 'em_atendimento' }
+          openPatch
         );
 
         const clientMsg: ChatMessage = {
@@ -902,7 +956,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         const afterClient = await appendChatMessage(
           activeChat.id,
           clientMsg,
-          { category: 'fechar_pedido', status: 'em_atendimento' },
+          openPatch,
           true
         );
         setActiveChat(afterClient.chat);
@@ -1081,6 +1135,14 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
   const isIdentifiedUser = Boolean(session && !session.isAnonymous);
   const chatOrders = activeChat ? getOrdersForChat(orders, activeChat) : [];
+  const latestQuoteInChat = activeChat
+    ? [...activeChat.messages].reverse().find((m) => Boolean(m.quote))?.quote
+    : undefined;
+  const isClosedAndReopenable = Boolean(
+    activeChat &&
+      (activeChat.status === 'resolvido' || activeChat.status === 'fechado') &&
+      !activeChat.isLocked
+  );
 
   const orderCardsByMessageId = new Map<string, OrderRecord[]>();
   const unattachedOrders: OrderRecord[] = [];
@@ -1533,6 +1595,10 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                                     setShowLoginModal(true);
                                     return;
                                   }
+                                  if (qr.value === '__RESUME_CLOSED_QUOTE__') {
+                                    void handleReopenClosedQuote();
+                                    return;
+                                  }
                                   if (qr.value.startsWith('__APPROVE_QUOTE__:')) {
                                     const qMsgId = qr.value.slice(
                                       '__APPROVE_QUOTE__:'.length
@@ -1591,6 +1657,29 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
               <div ref={messagesEndRef} />
             </div>
+
+            {/* Closed-conversation Reopen Notice */}
+            {isClosedAndReopenable && (
+              <div className="bg-amber-50/90 border-t border-amber-200 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <p className="text-xs text-amber-950 leading-snug">
+                  {latestQuoteInChat
+                    ? `Atendimento encerrado após espera · Envie uma mensagem para voltar à Fila ou retome o orçamento ${latestQuoteInChat.quoteNumber} com prioridade.`
+                    : 'Atendimento encerrado após espera · Envie uma nova mensagem para entrar novamente na Fila.'}
+                </p>
+                {latestQuoteInChat && (
+                  <button
+                    type="button"
+                    disabled={reopeningQuote}
+                    onClick={() => void handleReopenClosedQuote()}
+                    className="min-h-[34px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {reopeningQuote
+                      ? 'Retomando...'
+                      : 'Continuar e comprar orçamento'}
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Persistent Route Shortcuts Bar above Composer */}
             <div className="bg-slate-50 border-t border-slate-200 px-3 sm:px-4 py-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
