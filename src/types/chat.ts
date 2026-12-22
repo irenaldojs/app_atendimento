@@ -31,6 +31,7 @@ export type ChatCategory =
   | 'orcamento'
   | 'fechar_pedido'
   | 'pedido'
+  | 'reclamacao'
   | 'informacoes'
   | 'cancelamento'
   | 'geral';
@@ -39,8 +40,19 @@ export type ChatStatus =
   | 'bot'
   | 'aguardando'
   | 'em_atendimento'
+  | 'aguardando_cliente'
   | 'aguardando_pagamento'
-  | 'resolvido';
+  | 'aguardando_interno'
+  | 'resolvido'
+  | 'fechado';
+
+export type FlowPriority = 'alta' | 'normal' | 'baixa';
+
+export type ResolutionReason =
+  | 'convertido'
+  | 'perdido'
+  | 'expirado'
+  | 'concluido';
 
 export type BotStage =
   | 'quote_vehicle'
@@ -204,6 +216,16 @@ export interface ChatConversation {
   origin?: EntryOrigin;
   category: ChatCategory;
   status: ChatStatus;
+  priority?: FlowPriority;
+  resolutionReason?: ResolutionReason;
+  slaPaused?: boolean;
+  slaStartedAt?: string;
+  slaPausedAt?: string;
+  isLocked?: boolean;
+  originChatId?: string;
+  originQuoteNumber?: string;
+  convertedToChatId?: string;
+  linkedOrderCode?: string;
   branch: string;
   vehicleId?: string;
   vehicleLabel?: string;

@@ -1,6 +1,7 @@
 import { MAX_IMAGE_BYTES, MEDIA_TTL_MS } from './src/shared/mediaLimits';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
+import https from 'https';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
@@ -157,6 +158,7 @@ interface ChatConversationRecord {
     | 'orcamento'
     | 'fechar_pedido'
     | 'pedido'
+    | 'reclamacao'
     | 'informacoes'
     | 'cancelamento'
     | 'geral';
@@ -164,8 +166,21 @@ interface ChatConversationRecord {
     | 'bot'
     | 'aguardando'
     | 'em_atendimento'
+    | 'aguardando_cliente'
     | 'aguardando_pagamento'
-    | 'resolvido';
+    | 'aguardando_interno'
+    | 'resolvido'
+    | 'fechado';
+  priority?: 'alta' | 'normal' | 'baixa';
+  resolutionReason?: 'convertido' | 'perdido' | 'expirado' | 'concluido';
+  slaPaused?: boolean;
+  slaStartedAt?: string;
+  slaPausedAt?: string;
+  isLocked?: boolean;
+  originChatId?: string;
+  originQuoteNumber?: string;
+  convertedToChatId?: string;
+  linkedOrderCode?: string;
   branch: string;
   vehicleId?: string;
   vehicleLabel?: string;
@@ -1052,11 +1067,33 @@ async function startServer() {
     }
     const patch = req.body as Partial<ChatConversationRecord>;
     const current = chatsStore[idx];
+    const now = new Date().toISOString();
+    const nextStatus = patch.status ?? current.status;
+    const shouldPauseSla =
+      nextStatus === 'aguardando_cliente' ||
+      nextStatus === 'aguardando_pagamento' ||
+      nextStatus === 'aguardando_interno' ||
+      nextStatus === 'resolvido' ||
+      nextStatus === 'fechado';
+    const nextPriority =
+      patch.priority ??
+      (patch.category === 'fechar_pedido' ||
+      patch.category === 'reclamacao' ||
+      patch.category === 'cancelamento'
+        ? 'alta'
+        : patch.category === 'pedido'
+        ? 'baixa'
+        : current.priority);
+
     const updated: ChatConversationRecord = {
       ...current,
       ...patch,
       id: current.id,
       messages: current.messages,
+      priority: nextPriority,
+      slaPaused: shouldPauseSla,
+      slaPausedAt: shouldPauseSla ? current.slaPausedAt || now : undefined,
+      slaStartedAt: !shouldPauseSla ? current.slaStartedAt || now : current.slaStartedAt,
       updatedAt: patch.updatedAt || current.updatedAt,
     };
     chatsStore[idx] = updated;
@@ -1066,7 +1103,7 @@ async function startServer() {
 
   app.post('/api/chats/:chatId/messages', (req: Request, res: Response) => {
     const chatId = decodeURIComponent(String(req.params.chatId));
-    const idx = chatsStore.findIndex((c) => c.id === chatId);
+    let idx = chatsStore.findIndex((c) => c.id === chatId);
     if (idx < 0) {
       res.status(404).json({ error: 'Conversa não encontrada.' });
       return;
@@ -1082,28 +1119,296 @@ async function startServer() {
       return;
     }
 
+    // Golden Rule #1: If quote chat is locked/converted, route client message to the new Pedido chat
+    if (
+      body.message.author === 'client' &&
+      chatsStore[idx].isLocked &&
+      chatsStore[idx].convertedToChatId
+    ) {
+      const targetIdx = chatsStore.findIndex(
+        (c) => c.id === chatsStore[idx].convertedToChatId
+      );
+      if (targetIdx >= 0) {
+        idx = targetIdx;
+      }
+    }
+
     const current = chatsStore[idx];
+    const now = body.message.timestamp || new Date().toISOString();
     const alreadyExists = current.messages.some((m) => m.id === body.message!.id);
     const messages = alreadyExists
       ? current.messages
       : [...current.messages, { ...body.message, chatId: current.id }];
 
     const patch = body.chatPatch || {};
+    // Golden Rule #3: Client reply while aguardando_cliente reopens chat for the same attendant & resumes SLA
+    const shouldReopenFromWaiting =
+      body.message.author === 'client' &&
+      current.status === 'aguardando_cliente' &&
+      !patch.status;
+    const nextStatus = shouldReopenFromWaiting
+      ? 'em_atendimento'
+      : patch.status ?? current.status;
+    const shouldPauseSla =
+      nextStatus === 'aguardando_cliente' ||
+      nextStatus === 'aguardando_pagamento' ||
+      nextStatus === 'aguardando_interno' ||
+      nextStatus === 'resolvido' ||
+      nextStatus === 'fechado';
+
     const updated: ChatConversationRecord = {
       ...current,
       ...patch,
       id: current.id,
+      status: nextStatus,
+      slaPaused: shouldPauseSla,
+      slaPausedAt: shouldPauseSla ? current.slaPausedAt || now : undefined,
+      slaStartedAt: !shouldPauseSla ? current.slaStartedAt || now : current.slaStartedAt,
       messages,
       unreadCount: body.incrementUnread
         ? current.unreadCount + 1
         : patch.unreadCount ?? current.unreadCount,
-      updatedAt: body.message.timestamp || new Date().toISOString(),
+      updatedAt: now,
     };
 
     chatsStore[idx] = updated;
     saveChatToDb(updated);
-    delete typingStore[chatId];
+    delete typingStore[current.id];
     res.status(201).json({ chat: updated, message: body.message });
+  });
+
+  // ==========================================================
+  // FLOW LIFECYCLE: CONVERT QUOTE -> ORDER, COMPLAINT, RESOLVE
+  // ==========================================================
+  app.post(
+    '/api/chats/:chatId/convert-to-order',
+    (req: Request, res: Response) => {
+      const chatId = decodeURIComponent(String(req.params.chatId));
+      const idx = chatsStore.findIndex((c) => c.id === chatId);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Conversa não encontrada.' });
+        return;
+      }
+
+      const source = chatsStore[idx];
+      if (source.convertedToChatId) {
+        const existingOrderChat = chatsStore.find(
+          (c) => c.id === source.convertedToChatId
+        );
+        if (existingOrderChat) {
+          res.json({ closedQuoteChat: source, orderChat: existingOrderChat });
+          return;
+        }
+      }
+
+      const { operator } = (req.body || {}) as { operator?: string };
+      const now = new Date().toISOString();
+      const quoteMsg = [...source.messages].reverse().find((m) => m.quote);
+      const quoteNumber =
+        source.approvedQuoteNumber || quoteMsg?.quote?.quoteNumber;
+      const newChatId = `chat-ped-${Date.now().toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
+
+      const closedQuoteChat: ChatConversationRecord = {
+        ...source,
+        status: 'fechado',
+        resolutionReason: 'convertido',
+        isLocked: true,
+        slaPaused: true,
+        slaPausedAt: now,
+        convertedToChatId: newChatId,
+        updatedAt: now,
+        messages: [
+          ...source.messages,
+          {
+            id: `msg-conv-${Date.now()}`,
+            chatId: source.id,
+            author: 'system',
+            authorName: operator || 'Sistema RotaPeças',
+            text: `Orçamento encerrado como Resolvido (Convertido em Pedido) e travado como Fechado (somente leitura). Nova chamada de Pedido aberta: ${newChatId}.`,
+            timestamp: now,
+          },
+        ],
+      };
+
+      const copiedQuote = quoteMsg?.quote
+        ? { ...quoteMsg.quote, status: 'aprovado' as const }
+        : undefined;
+
+      const orderChat: ChatConversationRecord = {
+        id: newChatId,
+        uid: source.uid,
+        title: `Pedido · ${source.companyName || source.customerName || source.title}${
+          quoteNumber ? ` (${quoteNumber})` : ''
+        }`,
+        customerName: source.customerName,
+        customerPhone: source.customerPhone,
+        customerCity: source.customerCity,
+        customerAddress: source.customerAddress,
+        deliveryAddress: source.deliveryAddress || source.customerAddress,
+        approvedQuoteTotal: source.approvedQuoteTotal,
+        approvedQuoteNumber: quoteNumber,
+        companyName: source.companyName,
+        origin: source.origin,
+        category: 'fechar_pedido',
+        status: 'aguardando',
+        priority: 'alta',
+        slaPaused: false,
+        slaStartedAt: now,
+        originChatId: source.id,
+        originQuoteNumber: quoteNumber,
+        branch: source.branch,
+        vehicleId: source.vehicleId,
+        vehicleLabel: source.vehicleLabel,
+        botStage: 'human_handoff',
+        unreadCount: 1,
+        assignedAttendant: source.assignedAttendant,
+        createdAt: now,
+        updatedAt: now,
+        messages: [
+          {
+            id: `msg-ord-open-${Date.now()}`,
+            chatId: newChatId,
+            author: 'system',
+            authorName: operator || 'Sistema RotaPeças',
+            text: `Chamada de Pedido (prioridade máxima) aberta automaticamente a partir do orçamento ${
+              quoteNumber || source.id
+            }.${source.vehicleLabel ? `\nVeículo: ${source.vehicleLabel}` : ''}`,
+            timestamp: now,
+            quote: copiedQuote,
+          },
+        ],
+      };
+
+      chatsStore[idx] = closedQuoteChat;
+      chatsStore = [orderChat, ...chatsStore];
+      saveChatToDb(closedQuoteChat);
+      saveChatToDb(orderChat);
+      res.status(201).json({ closedQuoteChat, orderChat });
+    }
+  );
+
+  app.post(
+    '/api/chats/:chatId/open-complaint',
+    (req: Request, res: Response) => {
+      const chatId = decodeURIComponent(String(req.params.chatId));
+      const idx = chatsStore.findIndex((c) => c.id === chatId);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Conversa não encontrada.' });
+        return;
+      }
+
+      const source = chatsStore[idx];
+      const { orderCode, reason, operator } = (req.body || {}) as {
+        orderCode?: string;
+        reason?: string;
+        operator?: string;
+      };
+      const now = new Date().toISOString();
+      const linkedCode = orderCode || source.orderCode;
+      const complaintId = `chat-gar-${Date.now().toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
+
+      const complaintChat: ChatConversationRecord = {
+        id: complaintId,
+        uid: source.uid,
+        title: `Garantia/Reclamação · ${
+          linkedCode || source.companyName || source.customerName || source.title
+        }`,
+        customerName: source.customerName,
+        customerPhone: source.customerPhone,
+        customerCity: source.customerCity,
+        customerAddress: source.customerAddress,
+        companyName: source.companyName,
+        origin: source.origin,
+        category: 'reclamacao',
+        status: 'aguardando',
+        priority: 'alta',
+        slaPaused: false,
+        slaStartedAt: now,
+        originChatId: source.id,
+        linkedOrderCode: linkedCode,
+        branch: source.branch,
+        vehicleId: source.vehicleId,
+        vehicleLabel: source.vehicleLabel,
+        botStage: 'human_handoff',
+        unreadCount: 1,
+        createdAt: now,
+        updatedAt: now,
+        messages: [
+          {
+            id: `msg-gar-open-${Date.now()}`,
+            chatId: complaintId,
+            author: 'system',
+            authorName: operator || 'Sistema RotaPeças',
+            text: `Chamada de Reclamação / Garantia aberta vinculada ao pedido ${
+              linkedCode || source.id
+            } (sem reabrir o pedido original).${
+              reason ? `\nMotivo: ${reason}` : ''
+            }`,
+            timestamp: now,
+          },
+        ],
+      };
+
+      chatsStore = [complaintChat, ...chatsStore];
+      saveChatToDb(complaintChat);
+      res.status(201).json({ sourceChat: source, complaintChat });
+    }
+  );
+
+  app.post('/api/chats/:chatId/resolve', (req: Request, res: Response) => {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const idx = chatsStore.findIndex((c) => c.id === chatId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Conversa não encontrada.' });
+      return;
+    }
+
+    const { reason, note } = (req.body || {}) as {
+      reason?: 'convertido' | 'perdido' | 'expirado' | 'concluido';
+      note?: string;
+    };
+    const effectiveReason = reason || 'concluido';
+    const now = new Date().toISOString();
+    const current = chatsStore[idx];
+    const isConverted = effectiveReason === 'convertido';
+
+    const labelMap = {
+      convertido: 'Convertido em Pedido',
+      perdido: 'Não convertido / Perdido',
+      expirado: 'Expirado por inatividade',
+      concluido: 'Concluído',
+    };
+
+    const updated: ChatConversationRecord = {
+      ...current,
+      status: isConverted ? 'fechado' : 'resolvido',
+      resolutionReason: effectiveReason,
+      isLocked: isConverted ? true : current.isLocked,
+      slaPaused: true,
+      slaPausedAt: now,
+      updatedAt: now,
+      messages: [
+        ...current.messages,
+        {
+          id: `msg-res-${Date.now()}`,
+          chatId: current.id,
+          author: 'system',
+          authorName: 'Sistema RotaPeças',
+          text: `Atendimento encerrado: ${labelMap[effectiveReason]}.${
+            note ? `\n${note}` : ''
+          }`,
+          timestamp: now,
+        },
+      ],
+    };
+
+    chatsStore[idx] = updated;
+    saveChatToDb(updated);
+    res.json({ chat: updated });
   });
 
   app.patch(
@@ -1717,9 +2022,31 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`RotaPeças server listening on http://localhost:${port}`);
-  });
+  const keyPath = process.env.SSL_KEY_PATH || path.resolve(import.meta.dirname, 'certs/key.pem');
+  const certPath = process.env.SSL_CERT_PATH || path.resolve(import.meta.dirname, 'certs/cert.pem');
+  const useHttps =
+    process.env.DISABLE_HTTPS !== 'true' &&
+    fs.existsSync(keyPath) &&
+    fs.existsSync(certPath);
+
+  if (useHttps) {
+    https
+      .createServer(
+        {
+          key: fs.readFileSync(keyPath),
+          cert: fs.readFileSync(certPath),
+        },
+        app
+      )
+      .listen(port, '0.0.0.0', () => {
+        console.log(`RotaPeças server listening on https://localhost:${port}`);
+        console.log(`LAN HTTPS: https://192.168.29.103:${port}`);
+      });
+  } else {
+    app.listen(port, '0.0.0.0', () => {
+      console.log(`RotaPeças server listening on http://localhost:${port}`);
+    });
+  }
 }
 
 startServer();

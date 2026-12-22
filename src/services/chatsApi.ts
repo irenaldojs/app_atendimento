@@ -2,6 +2,7 @@ import {
   ChatConversation,
   ChatMessage,
   OrderRecord,
+  ResolutionReason,
   UserSession,
   Vehicle,
 } from '../types/chat';
@@ -167,4 +168,68 @@ export async function addVehicleOnServer(
   }
   const data = (await res.json()) as { vehicles: Vehicle[] };
   return data.vehicles;
+}
+
+export async function convertQuoteChatToOrder(
+  chatId: string,
+  operator?: string
+): Promise<{ closedQuoteChat: ChatConversation; orderChat: ChatConversation }> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/convert-to-order`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operator }),
+    }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Falha ao converter orçamento em pedido.');
+  }
+  return (await res.json()) as {
+    closedQuoteChat: ChatConversation;
+    orderChat: ChatConversation;
+  };
+}
+
+export async function openComplaintChat(
+  chatId: string,
+  payload?: { orderCode?: string; reason?: string; operator?: string }
+): Promise<{ sourceChat: ChatConversation; complaintChat: ChatConversation }> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/open-complaint`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Falha ao abrir reclamação/garantia.');
+  }
+  return (await res.json()) as {
+    sourceChat: ChatConversation;
+    complaintChat: ChatConversation;
+  };
+}
+
+export async function resolveChatWithReason(
+  chatId: string,
+  reason: ResolutionReason,
+  note?: string
+): Promise<ChatConversation> {
+  const res = await fetch(
+    `/api/chats/${encodeURIComponent(chatId)}/resolve`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, note }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error('Falha ao encerrar atendimento.');
+  }
+  const data = (await res.json()) as { chat: ChatConversation };
+  return data.chat;
 }

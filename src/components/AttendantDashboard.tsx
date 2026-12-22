@@ -1,16 +1,20 @@
 import { ChatImage } from './ChatImage';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  ArrowRightLeft,
   Ban,
   CarFront,
   CheckCheck,
   FileSpreadsheet,
   HelpCircle,
   Info,
+  Lock,
   LogOut,
   MessageSquare,
   MessageSquareText,
+  PauseCircle,
   Search,
   Send,
   ShoppingBag,
@@ -20,15 +24,24 @@ import {
 import {
   addVehicleOnServer,
   appendChatMessage,
+  convertQuoteChatToOrder,
   deleteChatOnServer,
   fetchChats,
   fetchVehicles,
+  openComplaintChat,
   patchChat,
   patchChatMessage,
   resetAllServerData,
+  resolveChatWithReason,
   sendTypingStatus,
   TypingMap,
 } from '../services/chatsApi';
+import {
+  getFlowPriority,
+  getPriorityRank,
+  isSlaPaused,
+  RESOLUTION_LABEL,
+} from '../services/flowMatrix';
 import {
   findOrderCardMessageId,
   createOrder,
@@ -104,6 +117,14 @@ const INTENT_VISUAL: Record<
     selectedBg: 'bg-sky-100/80',
     swatchColor: 'bg-sky-500',
   },
+  reclamacao: {
+    label: 'Reclamação / Garantia',
+    icon: AlertTriangle,
+    textColor: 'text-orange-700',
+    openBg: 'bg-orange-50/50 hover:bg-orange-50/90',
+    selectedBg: 'bg-orange-100/80',
+    swatchColor: 'bg-orange-500',
+  },
   informacoes: {
     label: 'Dúvidas',
     icon: HelpCircle,
@@ -131,21 +152,25 @@ const INTENT_VISUAL: Record<
 };
 
 const OPEN_INTENT_FILTERS: {
-  id: 'orcamento' | 'fechar_pedido' | 'pedido' | 'informacoes';
+  id: 'fechar_pedido' | 'orcamento' | 'reclamacao' | 'pedido' | 'informacoes';
   label: string;
 }[] = [
+  { id: 'fechar_pedido', label: 'Pedido' },
   { id: 'orcamento', label: 'Orçamento' },
-  { id: 'fechar_pedido', label: 'Fechar pedido' },
+  { id: 'reclamacao', label: 'Garantia' },
   { id: 'pedido', label: 'Status' },
-  { id: 'informacoes', label: 'Dúvidas' },
+  { id: 'informacoes', label: 'Ajuda' },
 ];
 
 const STATUS_LABEL: Record<ChatStatus, string> = {
   bot: 'Bot',
-  aguardando: 'Na fila',
-  em_atendimento: 'Em atendimento',
+  aguardando: 'Novo / Na fila',
+  em_atendimento: 'Aberto',
+  aguardando_cliente: 'Aguardando cliente',
   aguardando_pagamento: 'Aguardando pagamento',
+  aguardando_interno: 'Aguardando interno',
   resolvido: 'Resolvido',
+  fechado: 'Fechado',
 };
 
 function getQueueTitle(chat: ChatConversation): {
@@ -200,7 +225,9 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   const [rightPanelTab, setRightPanelTab] = useState<'workflow' | 'details'>('workflow');
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterTab, setFilterTab] = useState<'all' | 'active' | 'resolved'>('all');
+  const [filterTab, setFilterTab] = useState<
+    'all' | 'active' | 'waiting' | 'resolved'
+  >('all');
   const [intentFilter, setIntentFilter] = useState<ChatCategory | 'all'>('all');
   const [draftText, setDraftText] = useState('');
   const [typingMap, setTypingMap] = useState<TypingMap>({});
@@ -351,18 +378,42 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeChat?.id, activeChat?.messages.length, activeTypingAuthor]);
 
+  const openCountsByCategory = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of chats) {
+      if (c.status === 'resolvido' || c.status === 'fechado') continue;
+      counts[c.category] = (counts[c.category] ?? 0) + 1;
+    }
+    return counts;
+  }, [chats]);
+
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const isClosed = (s: ChatStatus) => s === 'resolvido' || s === 'fechado';
+    const isWaiting = (s: ChatStatus) =>
+      s === 'aguardando_cliente' ||
+      s === 'aguardando_pagamento' ||
+      s === 'aguardando_interno';
     return [...chats]
-      .sort(
-        (a, b) =>
+      .sort((a, b) => {
+        const closedDiff = Number(isClosed(a.status)) - Number(isClosed(b.status));
+        if (closedDiff !== 0) return closedDiff;
+        const prioDiff =
+          getPriorityRank(getFlowPriority(a)) -
+          getPriorityRank(getFlowPriority(b));
+        if (prioDiff !== 0) return prioDiff;
+        return (
           new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-      )
+        );
+      })
       .filter((c) => {
-        if (filterTab === 'active' && c.status === 'resolvido') return false;
-        if (filterTab === 'resolved' && c.status !== 'resolvido') return false;
+        if (filterTab === 'active' && (isClosed(c.status) || isWaiting(c.status))) {
+          return false;
+        }
+        if (filterTab === 'waiting' && !isWaiting(c.status)) return false;
+        if (filterTab === 'resolved' && !isClosed(c.status)) return false;
         if (intentFilter !== 'all') {
-          if (c.status === 'resolvido' || c.category !== intentFilter) return false;
+          if (isClosed(c.status) || c.category !== intentFilter) return false;
         }
         if (!q) return true;
         const lastMsg = c.messages[c.messages.length - 1]?.text.toLowerCase() ?? '';
@@ -388,6 +439,47 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
         prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c))
       );
       patchChat(chatId, { unreadCount: 0 }).catch(() => {});
+    }
+  };
+
+  const handleConvertToOrder = async (chat: ChatConversation) => {
+    try {
+      const { closedQuoteChat, orderChat } = await convertQuoteChatToOrder(
+        chat.id,
+        ATTENDANT_SESSION.name
+      );
+      setChats((prev) => [
+        orderChat,
+        ...prev.map((c) => (c.id === closedQuoteChat.id ? closedQuoteChat : c)),
+      ]);
+      setActiveChatId(orderChat.id);
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleOpenComplaint = async (chat: ChatConversation) => {
+    try {
+      const { complaintChat } = await openComplaintChat(chat.id, {
+        orderCode: chat.orderCode || chat.linkedOrderCode,
+        operator: ATTENDANT_SESSION.name,
+      });
+      setChats((prev) => [complaintChat, ...prev]);
+      setActiveChatId(complaintChat.id);
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleResolveFlow = async (
+    chat: ChatConversation,
+    reason: 'perdido' | 'expirado' | 'concluido'
+  ) => {
+    try {
+      const updated = await resolveChatWithReason(chat.id, reason);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch {
+      // ignore transient error
     }
   };
 
@@ -810,12 +902,13 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
               {(
                 [
                   { id: 'all', label: 'Todas' },
                   { id: 'active', label: 'Abertas' },
-                  { id: 'resolved', label: 'Resolvidas' },
+                  { id: 'waiting', label: 'Aguard.' },
+                  { id: 'resolved', label: 'Encerr.' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -825,7 +918,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                     setFilterTab(tab.id);
                     if (tab.id === 'resolved') setIntentFilter('all');
                   }}
-                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     filterTab === tab.id
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
@@ -836,11 +929,15 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               ))}
             </div>
 
-            {/* Color separation filters for open customers */}
+            {/* Flow separation filters (with live open counts) */}
             <div className="grid grid-cols-2 gap-1.5">
-              {OPEN_INTENT_FILTERS.map((item) => {
+              {OPEN_INTENT_FILTERS.map((item, idx) => {
                 const visual = INTENT_VISUAL[item.id];
                 const isSelected = intentFilter === item.id;
+                const count = openCountsByCategory[item.id] ?? 0;
+                const isLastOdd =
+                  idx === OPEN_INTENT_FILTERS.length - 1 &&
+                  OPEN_INTENT_FILTERS.length % 2 === 1;
                 return (
                   <button
                     key={item.id}
@@ -851,17 +948,30 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       );
                       if (filterTab === 'resolved') setFilterTab('active');
                     }}
-                    className={`min-h-[32px] px-2.5 py-1.5 rounded-lg border text-left text-[11px] font-medium flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`${
+                      isLastOdd ? 'col-span-2' : ''
+                    } min-h-[32px] px-2.5 py-1.5 rounded-lg border text-left text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                       isSelected
                         ? `${visual.selectedBg} border-slate-400 text-slate-900`
                         : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                     }`}
                   >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${visual.swatchColor}`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
                     <span
-                      aria-hidden="true"
-                      className={`w-2 h-2 rounded-full shrink-0 ${visual.swatchColor}`}
-                    />
-                    <span className="truncate">{item.label}</span>
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded tabular-nums shrink-0 ${
+                        isSelected
+                          ? 'bg-white/80 text-slate-900 font-semibold'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {count}
+                    </span>
                   </button>
                 );
               })}
@@ -881,7 +991,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                   Boolean(typingHereEntry) &&
                   typingHereEntry.authorName !== ATTENDANT_SESSION.name;
                 const lastMessage = chat.messages[chat.messages.length - 1];
-                const isResolved = chat.status === 'resolvido';
+                const isResolved =
+                  chat.status === 'resolvido' || chat.status === 'fechado';
+                const priority = getFlowPriority(chat);
+                const paused = !isResolved && isSlaPaused(chat.status);
                 const visual = INTENT_VISUAL[chat.category] ?? INTENT_VISUAL.geral;
                 const IntentIcon = visual.icon;
                 const { primaryTitle, isIdentified } = getQueueTitle(chat);
@@ -919,7 +1032,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 text-[11px] truncate">
+                      <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
                         <IntentIcon
                           className={`w-3.5 h-3.5 shrink-0 ${
                             isResolved ? 'text-slate-400' : visual.textColor
@@ -932,6 +1045,24 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         >
                           {visual.label}
                         </span>
+                        {!isResolved && priority === 'alta' && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-bold uppercase tracking-wide shrink-0">
+                            Alta
+                          </span>
+                        )}
+                        {paused && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-semibold shrink-0">
+                            SLA pausado
+                          </span>
+                        )}
+                        {chat.status === 'fechado' && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[9px] font-semibold shrink-0">
+                            <Lock className="w-2.5 h-2.5" />
+                            {chat.resolutionReason
+                              ? RESOLUTION_LABEL[chat.resolutionReason]
+                              : 'Fechado'}
+                          </span>
+                        )}
                         <span className="text-slate-400" aria-hidden="true">·</span>
                         <span className="text-slate-500 truncate">
                           {chat.orderStage
@@ -940,6 +1071,11 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                           {chat.customerCity ? ` · ${chat.customerCity}` : ''}
                         </span>
                       </div>
+                      {(chat.originQuoteNumber || chat.linkedOrderCode) && (
+                        <div className="text-[10px] font-mono text-slate-500 truncate">
+                          Origem: {chat.linkedOrderCode || chat.originQuoteNumber}
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         {isTypingHere ? (
@@ -1037,6 +1173,98 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                   <Info className="w-4 h-4" />
                   <span className="hidden sm:inline">Etapas & Dados</span>
                 </button>
+              </div>
+
+              {/* Flow Priority, SLA & Lifecycle Actions Bar */}
+              <div className="bg-slate-50/90 border-b border-slate-200 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-semibold ${
+                      activeChat.status === 'fechado'
+                        ? 'bg-slate-200 text-slate-700'
+                        : isSlaPaused(activeChat.status)
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {STATUS_LABEL[activeChat.status]}
+                    {activeChat.resolutionReason
+                      ? ` · ${RESOLUTION_LABEL[activeChat.resolutionReason]}`
+                      : ''}
+                  </span>
+                  {getFlowPriority(activeChat) === 'alta' &&
+                    activeChat.status !== 'resolvido' &&
+                    activeChat.status !== 'fechado' && (
+                      <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold uppercase tracking-wide">
+                        Prioridade Alta
+                      </span>
+                    )}
+                  {isSlaPaused(activeChat.status) &&
+                    activeChat.status !== 'resolvido' &&
+                    activeChat.status !== 'fechado' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-amber-200 text-amber-800 font-medium">
+                        <PauseCircle className="w-3 h-3" />
+                        SLA pausado
+                      </span>
+                    )}
+                  {(activeChat.originQuoteNumber || activeChat.linkedOrderCode) && (
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 font-mono">
+                      Origem:{' '}
+                      {activeChat.linkedOrderCode || activeChat.originQuoteNumber}
+                    </span>
+                  )}
+                </div>
+
+                {!activeChat.isLocked &&
+                  activeChat.status !== 'resolvido' &&
+                  activeChat.status !== 'fechado' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeChat.category === 'orcamento' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleConvertToOrder(activeChat)}
+                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowRightLeft className="w-3 h-3" />
+                          Converter em Pedido
+                        </button>
+                      )}
+                      {activeChat.status !== 'aguardando_cliente' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleChangeChatStatus('aguardando_cliente')
+                          }
+                          className="px-2 py-1 rounded-md bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <PauseCircle className="w-3 h-3 text-amber-600" />
+                          Aguardando cliente
+                        </button>
+                      )}
+                      {activeChat.category === 'orcamento' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleResolveFlow(activeChat, 'perdido')
+                          }
+                          className="px-2 py-1 rounded-md bg-white hover:bg-rose-50 border border-slate-200 text-rose-700 font-medium cursor-pointer"
+                        >
+                          Perdido
+                        </button>
+                      )}
+                      {(activeChat.category === 'fechar_pedido' ||
+                        activeChat.category === 'pedido') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenComplaint(activeChat)}
+                          className="px-2 py-1 rounded-md bg-white hover:bg-orange-50 border border-orange-200 text-orange-800 font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          Abrir Garantia
+                        </button>
+                      )}
+                    </div>
+                  )}
               </div>
 
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
@@ -1194,41 +1422,66 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 <div ref={messagesEndRef} />
               </div>
 
-              <form
-                onSubmit={handleSendAttendantMessage}
-                className="bg-white border-t border-slate-200 p-3 sm:p-4 shrink-0"
-              >
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleSendSampleErpQuote}
-                    title="Enviar cartão de orçamento formatado do ERP"
-                    className="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
-                  >
-                    <FileSpreadsheet className="w-4 h-4" />
-                    <span className="hidden sm:inline">Enviar orçamento ERP</span>
-                  </button>
-
-                  <textarea
-                    rows={1}
-                    value={draftText}
-                    onChange={(e) => handleComposerChange(e.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                    placeholder="Responder ao cliente..."
-                    className="flex-1 h-11 py-2.5 px-3.5 text-sm leading-5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
-                  />
-
-                  <button
-                    type="submit"
-                    disabled={!draftText.trim()}
-                    aria-label="Enviar mensagem"
-                    className="min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span className="hidden sm:inline">Enviar</span>
-                  </button>
+              {activeChat.isLocked ? (
+                <div className="bg-slate-100 border-t border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 shrink-0">
+                  <div className="flex items-center gap-2 font-medium">
+                    <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                    <span>
+                      Atendimento <strong>Fechado (somente leitura)</strong>
+                      {activeChat.resolutionReason === 'convertido'
+                        ? ' — orçamento convertido em Pedido.'
+                        : '.'}
+                    </span>
+                  </div>
+                  {activeChat.convertedToChatId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectChat(activeChat.convertedToChatId!)
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                    >
+                      Abrir chamada de Pedido
+                    </button>
+                  )}
                 </div>
-              </form>
+              ) : (
+                <form
+                  onSubmit={handleSendAttendantMessage}
+                  className="bg-white border-t border-slate-200 p-3 sm:p-4 shrink-0"
+                >
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSendSampleErpQuote}
+                      title="Enviar cartão de orçamento formatado do ERP"
+                      className="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span className="hidden sm:inline">Enviar orçamento ERP</span>
+                    </button>
+
+                    <textarea
+                      rows={1}
+                      value={draftText}
+                      onChange={(e) => handleComposerChange(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      placeholder="Responder ao cliente..."
+                      className="flex-1 h-11 py-2.5 px-3.5 text-sm leading-5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={!draftText.trim()}
+                      aria-label="Enviar mensagem"
+                      className="min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span className="hidden sm:inline">Enviar</span>
+                    </button>
+                  </div>
+                </form>
+              )}
             </>
           ) : (
             <div className="flex-1 flex items-center justify-center p-8 text-sm text-slate-500">
