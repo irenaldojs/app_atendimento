@@ -17,7 +17,7 @@ export async function fetchChats(uid?: string): Promise<{
     const url = uid
       ? `/api/chats?uid=${encodeURIComponent(uid)}`
       : '/api/chats';
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return { chats: [], typing: {} };
     const data = (await res.json()) as {
       chats?: ChatConversation[];
@@ -118,6 +118,20 @@ export async function deleteChatOnServer(chatId: string): Promise<void> {
   await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
     method: 'DELETE',
   });
+}
+
+export async function clearAllServerData(): Promise<{
+  chats: ChatConversation[];
+  orders: OrderRecord[];
+}> {
+  const res = await fetch('/api/chats/clear', { method: 'POST' });
+  if (!res.ok) {
+    return { chats: [], orders: [] };
+  }
+  return (await res.json()) as {
+    chats: ChatConversation[];
+    orders: OrderRecord[];
+  };
 }
 
 export async function resetAllServerData(): Promise<{

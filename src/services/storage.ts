@@ -34,7 +34,7 @@ export function generateUidFromPhone(phone: string): string {
 
 export function loadSession(): UserSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as UserSession;
   } catch {
@@ -43,11 +43,11 @@ export function loadSession(): UserSession | null {
 }
 
 export function saveSession(session: UserSession): void {
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 export function clearSession(): void {
-  localStorage.removeItem(SESSION_KEY);
+  sessionStorage.removeItem(SESSION_KEY);
 }
 
 export function loadVehicles(uid: string): Vehicle[] {

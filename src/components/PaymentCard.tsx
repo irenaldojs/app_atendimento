@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   Lock,
@@ -11,7 +12,8 @@ import { PaymentCardData } from '../types/chat';
 
 interface PaymentCardProps {
   payment: PaymentCardData;
-  onConfirmPayment: (details: {
+  mode?: 'client' | 'attendant';
+  onConfirmPayment?: (details: {
     installments?: number;
     transactionId: string;
   }) => void;
@@ -85,6 +87,7 @@ function buildQrCells(seedText: string): boolean[][] {
 
 export const PaymentCard: React.FC<PaymentCardProps> = ({
   payment,
+  mode = 'client',
   onConfirmPayment,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -128,30 +131,30 @@ export const PaymentCard: React.FC<PaymentCardProps> = ({
     }
     setError('');
     const txId = `CRD-${Math.floor(100000 + Math.random() * 900000)}`;
-    onConfirmPayment({ installments, transactionId: txId });
+    onConfirmPayment?.({ installments, transactionId: txId });
   };
 
   const handlePixConfirm = () => {
     const txId = `PIX-${Math.floor(100000 + Math.random() * 900000)}`;
-    onConfirmPayment({ transactionId: txId });
+    onConfirmPayment?.({ transactionId: txId });
   };
 
   if (payment.status === 'pago') {
     return (
-      <div className="mt-3 bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-slate-900 space-y-2">
+      <div className="mt-3 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 rounded-xl p-4 text-slate-900 dark:text-slate-100 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-emerald-800 font-semibold text-xs">
+          <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold text-xs">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>Pagamento confirmado</span>
           </div>
-          <span className="font-mono text-xs font-semibold text-emerald-900 tabular-nums">
+          <span className="font-mono text-xs font-semibold text-emerald-900 dark:text-emerald-200 tabular-nums">
             {payment.orderCode}
           </span>
         </div>
 
-        <div className="text-xs text-slate-700 space-y-1 pt-1 border-t border-emerald-200/70">
+        <div className="text-xs text-slate-700 dark:text-slate-200 space-y-1 pt-1.5 border-t border-emerald-200/80 dark:border-emerald-800/80">
           <div className="flex justify-between gap-2">
-            <span className="text-slate-600">Forma:</span>
+            <span className="text-slate-600 dark:text-slate-400">Forma:</span>
             <span className="font-medium">
               {payment.method === 'pix'
                 ? 'Pix instantâneo'
@@ -159,20 +162,55 @@ export const PaymentCard: React.FC<PaymentCardProps> = ({
             </span>
           </div>
           <div className="flex justify-between gap-2">
-            <span className="text-slate-600">Valor pago:</span>
+            <span className="text-slate-600 dark:text-slate-400">Valor pago:</span>
             <span className="font-mono font-bold tabular-nums">
               {formatBRL(payment.amount)}
             </span>
           </div>
           {payment.transactionId && (
             <div className="flex justify-between gap-2">
-              <span className="text-slate-600">Comprovante:</span>
+              <span className="text-slate-600 dark:text-slate-400">Comprovante:</span>
               <span className="font-mono text-[11px] tabular-nums">
                 {payment.transactionId}
               </span>
             </div>
           )}
         </div>
+      </div>
+    );
+  }
+
+  if (mode === 'attendant') {
+    return (
+      <div className="mt-3 bg-amber-50/90 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl p-4 text-slate-900 dark:text-slate-100 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-300 font-semibold text-xs">
+            <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>Efetuando pagamento</span>
+          </div>
+          <span className="font-mono text-xs font-semibold text-amber-900 dark:text-amber-200 tabular-nums">
+            {payment.orderCode}
+          </span>
+        </div>
+
+        <div className="text-xs text-slate-700 dark:text-slate-300 space-y-1 pt-1.5 border-t border-amber-200/80 dark:border-amber-800/80">
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-600 dark:text-slate-400">Forma escolhida:</span>
+            <span className="font-medium text-slate-900 dark:text-slate-100">
+              {payment.method === 'pix' ? 'Pix' : 'Cartão de crédito'}
+            </span>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-600 dark:text-slate-400">Valor:</span>
+            <span className="font-mono font-bold text-slate-900 dark:text-amber-300 tabular-nums">
+              {formatBRL(payment.amount)}
+            </span>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 pt-1">
+          Aguardando o cliente concluir o pagamento no chat para seguir com o pedido.
+        </p>
       </div>
     );
   }

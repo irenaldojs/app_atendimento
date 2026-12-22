@@ -4,6 +4,7 @@ import {
   ChatConversation,
   ChatMessage,
   ChatStatus,
+  FlowPriority,
   OrderRecord,
   PaymentMethod,
   QuickReplyOption,
@@ -23,6 +24,7 @@ export type ClientRoute =
 
 export interface SimulatedReplyResult {
   botMessage: Omit<ChatMessage, 'id' | 'timestamp'> | null;
+  attendantMessage?: Omit<ChatMessage, 'id' | 'timestamp'>;
   nextStage: BotStage;
   nextCategory?: ChatCategory;
   nextStatus?: ChatStatus;
@@ -38,6 +40,8 @@ export interface SimulatedReplyResult {
   nextCancelOrderCode?: string;
   nextSelection?: string;
   nextNewVehicle?: Omit<Vehicle, 'id'>;
+  nextPriority?: FlowPriority;
+  nextPriorityReason?: string;
 }
 
 const DEFAULT_ROUTE_REPLIES: QuickReplyOption[] = [
@@ -282,16 +286,25 @@ export function generateSimulatedReply(
     return buildRouteReply('duvidas', chat, session, vehicles, orders);
   }
 
+  const senderLabel = session.isAnonymous ? session.contact : session.name;
+
   if (normalized === 'falar com atendente') {
     return {
       botMessage: {
         chatId: chat.id, author: 'bot', authorName: 'Assistente RotaPeças',
         text: 'Solicitação encaminhada. Aguarde o retorno de um atendente.',
       },
+      attendantMessage: {
+        chatId: chat.id,
+        author: 'client',
+        authorName: senderLabel,
+        text: 'Cliente solicitou atendimento direto com um atendente.',
+        visibility: 'attendant_only',
+      },
       nextStage: 'human_handoff', nextStatus: 'aguardando',
     };
   }
-  const guided = guidedReply(chat, userText, vehicles, orders);
+  const guided = guidedReply(chat, userText, vehicles, orders, senderLabel);
   if (guided) return guided;
 
   // Checkout Stage 1: Confirm registered address or switch to new address
@@ -323,17 +336,26 @@ export function generateSimulatedReply(
         ? savedAddress
         : userText.trim();
 
+    const canUseBilledOrders = Boolean(
+      (session.profileType === 'b2b' && session.billedOrdersEnabled) ||
+        chat.billedOrdersEnabled
+    );
+    const paymentQuickReplies = [
+      { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
+      { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
+      { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
+      ...(canUseBilledOrders
+        ? [{ id: 'qr-pay-billed', label: 'Faturado (Empresa)', value: 'Faturado' }]
+        : []),
+    ];
+
     return {
       botMessage: {
         chatId: chat.id,
         author: 'bot',
         authorName: 'Assistente RotaPeças',
         text: `Entrega confirmada: ${chosenAddress}. Agora escolha a forma de pagamento para o valor de ${formatBRL(amount)}:`,
-        quickReplies: [
-          { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
-          { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
-          { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
-        ],
+        quickReplies: paymentQuickReplies,
       },
       nextStage: 'checkout_payment_method',
       nextCategory: 'fechar_pedido',
@@ -348,6 +370,18 @@ export function generateSimulatedReply(
       normalized.includes('retirar') || normalized.includes('balcão') || normalized.includes('balcao') || normalized.includes('filial')
         ? `Retirada no balcão (${chat.branch})`
         : userText.trim();
+    const canUseBilledOrders = Boolean(
+      (session.profileType === 'b2b' && session.billedOrdersEnabled) ||
+        chat.billedOrdersEnabled
+    );
+    const paymentQuickReplies = [
+      { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
+      { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
+      { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
+      ...(canUseBilledOrders
+        ? [{ id: 'qr-pay-billed', label: 'Faturado (Empresa)', value: 'Faturado' }]
+        : []),
+    ];
 
     return {
       botMessage: {
@@ -355,11 +389,7 @@ export function generateSimulatedReply(
         author: 'bot',
         authorName: 'Assistente RotaPeças',
         text: `Endereço anotado: ${chosenAddress}. Qual será a forma de pagamento para o valor total de ${formatBRL(amount)}?`,
-        quickReplies: [
-          { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
-          { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
-          { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
-        ],
+        quickReplies: paymentQuickReplies,
       },
       nextStage: 'checkout_payment_method',
       nextCategory: 'fechar_pedido',
@@ -367,20 +397,84 @@ export function generateSimulatedReply(
     };
   }
 
-  // Checkout Stage 3: Choose payment method (Pix, Cartão de Crédito, or Dinheiro)
+  // Checkout Stage 3: Choose payment method (Pix, Cartão de Crédito, Dinheiro, or Faturado for enabled B2B)
   if (chat.botStage === 'checkout_payment_method') {
     const amount = chat.approvedQuoteTotal || 412.9;
     const delivery = chat.deliveryAddress || session.address || chat.branch;
     const orderCode = `#PDV-${Math.floor(4900 + Math.random() * 900)}`;
+    const canUseBilledOrders = Boolean(
+      (session.profileType === 'b2b' && session.billedOrdersEnabled) ||
+        chat.billedOrdersEnabled
+    );
+    const paymentQuickReplies = [
+      { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
+      { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
+      { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
+      ...(canUseBilledOrders
+        ? [{ id: 'qr-pay-billed', label: 'Faturado (Empresa)', value: 'Faturado' }]
+        : []),
+    ];
+
+    if (
+      normalized.includes('faturad') ||
+      normalized.includes('fatura') ||
+      normalized.includes('boleto')
+    ) {
+      if (canUseBilledOrders) {
+        return {
+          botMessage: {
+            chatId: chat.id,
+            author: 'bot',
+            authorName: 'Assistente RotaPeças',
+            text: `Pedido ${orderCode} registrado como Faturado (Empresa · ${formatBRL(amount)} · Entrega: ${delivery}).\nAntes do despacho, o pedido passa pelas etapas de Separação (Estoque), Conferência e verificação de Pendências, seguindo direto para expedição no seu faturamento corporativo.`,
+            quickReplies: DEFAULT_ROUTE_REPLIES,
+          },
+          attendantMessage: {
+            chatId: chat.id,
+            author: 'system',
+            authorName: 'Pedido Confirmado',
+            text: `Pedido confirmado pelo cliente · ${orderCode}\nForma de pagamento: Faturado (Empresa) · Valor: ${formatBRL(amount)}\nEntrega: ${delivery}`,
+            orderCardCode: orderCode,
+            visibility: 'attendant_only',
+          },
+          nextStage: 'human_handoff',
+          nextCategory: 'fechar_pedido',
+          nextStatus: 'em_atendimento',
+          nextPaymentMethod: 'faturado',
+          nextOrderCode: orderCode,
+          nextTitle: `Pedido ${orderCode} · Faturado`,
+        };
+      }
+
+      return {
+        botMessage: {
+          chatId: chat.id,
+          author: 'bot',
+          authorName: 'Assistente RotaPeças',
+          text: 'A opção de pedido Faturado está disponível apenas para empresas com crédito previamente habilitado. Escolha uma das formas de pagamento disponíveis abaixo:',
+          quickReplies: paymentQuickReplies,
+        },
+        nextStage: 'checkout_payment_method',
+        nextCategory: 'fechar_pedido',
+      };
+    }
 
     if (normalized.includes('dinheiro') || normalized.includes('espécie') || normalized.includes('especie')) {
       return {
         botMessage: {
           chatId: chat.id,
-          author: 'attendant',
-          authorName: chat.assignedAttendant || 'Marcos Oliveira',
+          author: 'bot',
+          authorName: 'Assistente RotaPeças',
           text: `Pedido ${orderCode} registrado em Dinheiro (${formatBRL(amount)} · Entrega: ${delivery}).\nAntes do despacho, o pedido passa pelas etapas de Separação (Estoque), Conferência e verificação de Pendências. Você pode acompanhar aqui ou já iniciar outro orçamento:`,
           quickReplies: DEFAULT_ROUTE_REPLIES,
+        },
+        attendantMessage: {
+          chatId: chat.id,
+          author: 'system',
+          authorName: 'Pedido Confirmado',
+          text: `Pedido confirmado pelo cliente · ${orderCode}\nForma de pagamento: Dinheiro · Valor: ${formatBRL(amount)}\nEntrega: ${delivery}`,
+          orderCardCode: orderCode,
+          visibility: 'attendant_only',
         },
         nextStage: 'human_handoff',
         nextCategory: 'fechar_pedido',
@@ -399,6 +493,14 @@ export function generateSimulatedReply(
           authorName: 'Assistente RotaPeças',
           text: `Pedido ${orderCode} registrado (Pix selecionado · ${formatBRL(amount)} · Entrega: ${delivery}).\nAntes de liberar o pagamento aqui no chat, seu pedido segue para Separação (Estoque), Conferência e verificação de Pendências. Enquanto isso, você pode acompanhar ou iniciar um novo orçamento:`,
           quickReplies: DEFAULT_ROUTE_REPLIES,
+        },
+        attendantMessage: {
+          chatId: chat.id,
+          author: 'system',
+          authorName: 'Pedido Confirmado',
+          text: `Pedido confirmado pelo cliente · ${orderCode}\nForma de pagamento: Pix · Valor: ${formatBRL(amount)}\nEntrega: ${delivery}`,
+          orderCardCode: orderCode,
+          visibility: 'attendant_only',
         },
         nextStage: 'human_handoff',
         nextCategory: 'fechar_pedido',
@@ -423,6 +525,14 @@ export function generateSimulatedReply(
           text: `Pedido ${orderCode} registrado (Cartão de crédito selecionado · ${formatBRL(amount)} · Entrega: ${delivery}).\nAntes de liberar o pagamento aqui no chat, seu pedido segue para Separação (Estoque), Conferência e verificação de Pendências. Enquanto isso, você pode acompanhar ou iniciar um novo orçamento:`,
           quickReplies: DEFAULT_ROUTE_REPLIES,
         },
+        attendantMessage: {
+          chatId: chat.id,
+          author: 'system',
+          authorName: 'Pedido Confirmado',
+          text: `Pedido confirmado pelo cliente · ${orderCode}\nForma de pagamento: Cartão de crédito · Valor: ${formatBRL(amount)}\nEntrega: ${delivery}`,
+          orderCardCode: orderCode,
+          visibility: 'attendant_only',
+        },
         nextStage: 'human_handoff',
         nextCategory: 'fechar_pedido',
         nextStatus: 'em_atendimento',
@@ -437,12 +547,8 @@ export function generateSimulatedReply(
         chatId: chat.id,
         author: 'bot',
         authorName: 'Assistente RotaPeças',
-        text: 'Escolha uma das três formas de pagamento disponíveis para concluir seu pedido:',
-        quickReplies: [
-          { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
-          { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
-          { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
-        ],
+        text: 'Escolha uma das formas de pagamento disponíveis para concluir seu pedido:',
+        quickReplies: paymentQuickReplies,
       },
       nextStage: 'checkout_payment_method',
       nextCategory: 'fechar_pedido',
@@ -575,13 +681,11 @@ export function generateSimulatedReply(
   return {
     botMessage: {
       chatId: chat.id,
-      author: 'attendant',
-      authorName: chat.assignedAttendant || 'Marcos Oliveira',
-      text: `Anotado! Estou verificando "${userText.slice(0, 50)}" no estoque da ${chat.branch}. Você pode escolher uma das opções abaixo para mudar de fluxo a qualquer momento:`,
-      quickReplies: DEFAULT_ROUTE_REPLIES,
+      author: 'bot',
+      authorName: 'Assistente RotaPeças',
+      text: 'Recebi sua mensagem e encaminhei para um atendente responder em seguida.',
     },
     nextStage: 'human_handoff',
-    nextStatus: 'em_atendimento',
-    nextAttendant: chat.assignedAttendant || 'Marcos Oliveira',
+    nextStatus: 'aguardando',
   };
 }

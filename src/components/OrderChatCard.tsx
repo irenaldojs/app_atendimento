@@ -55,6 +55,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
     order.stage === 'pagamento' &&
     order.paymentReleased &&
     order.paymentMethod !== 'dinheiro' &&
+    order.paymentMethod !== 'faturado' &&
     order.paymentStatus !== 'pago';
   const isHumanInterventionNeeded =
     order.requiresHumanIntervention &&
@@ -96,39 +97,41 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
       ? 'Cartão de crédito'
       : order.paymentMethod === 'dinheiro'
       ? 'Dinheiro'
+      : order.paymentMethod === 'faturado'
+      ? 'Faturado (Empresa)'
       : 'A definir';
 
   return (
-    <div className="mt-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3 text-xs">
+    <div className="mt-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl p-3.5 space-y-3 text-xs text-slate-900 dark:text-slate-100">
       {/* Header: Order code, stage, amount */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="font-mono font-bold text-slate-900 tabular-nums">
+            <span className="font-mono font-bold text-slate-900 dark:text-amber-300 tabular-nums">
               {order.orderCode}
             </span>
-            <span className="text-slate-400" aria-hidden="true">
+            <span className="text-slate-400 dark:text-slate-500" aria-hidden="true">
               ·
             </span>
             <span
               className={`font-semibold ${
                 isCanceled
-                  ? 'text-red-700'
+                  ? 'text-rose-700 dark:text-rose-300'
                   : isHumanInterventionNeeded
-                  ? 'text-amber-700'
+                  ? 'text-amber-700 dark:text-amber-300'
                   : isDelivered
-                  ? 'text-emerald-700'
-                  : 'text-slate-800'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-slate-800 dark:text-slate-100'
               }`}
             >
               {STAGE_LABEL_MAP[order.stage]}
             </span>
           </div>
-          <div className="text-[11px] text-slate-500 truncate">
+          <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
             {order.currentResponsible} ({order.currentSector})
           </div>
         </div>
-        <div className="font-mono font-bold text-slate-900 tabular-nums shrink-0">
+        <div className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums shrink-0">
           {formatBRL(order.amount)}
         </div>
       </div>
@@ -146,27 +149,27 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
               !order.timeline.some((e) => e.stage === 'pendencias')
             );
 
-          let barClass = 'bg-slate-200';
-          let labelClass = 'text-slate-400';
+          let barClass = 'bg-slate-200 dark:bg-slate-700';
+          let labelClass = 'text-slate-500 dark:text-slate-400';
           if (isCanceled && isCurrent) {
-            barClass = 'bg-red-600';
-            labelClass = 'text-red-700 font-semibold';
+            barClass = 'bg-rose-600 dark:bg-rose-500';
+            labelClass = 'text-rose-700 dark:text-rose-300 font-semibold';
           } else if (isCurrent) {
             barClass =
               stage.id === 'pendencias'
                 ? 'bg-amber-500'
                 : stage.id === 'entregue'
-                ? 'bg-emerald-600'
-                : 'bg-slate-900';
+                ? 'bg-emerald-600 dark:bg-emerald-500'
+                : 'bg-slate-900 dark:bg-amber-400';
             labelClass =
               stage.id === 'pendencias'
-                ? 'text-amber-800 font-semibold'
+                ? 'text-amber-800 dark:text-amber-300 font-semibold'
                 : stage.id === 'entregue'
-                ? 'text-emerald-800 font-semibold'
-                : 'text-slate-900 font-semibold';
+                ? 'text-emerald-800 dark:text-emerald-300 font-semibold'
+                : 'text-slate-900 dark:text-amber-300 font-semibold';
           } else if (isCompleted) {
             barClass = 'bg-emerald-500';
-            labelClass = 'text-emerald-700 font-medium';
+            labelClass = 'text-emerald-700 dark:text-emerald-400 font-medium';
           }
 
           return (
@@ -187,11 +190,14 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
       </div>
 
       {/* Meta summary */}
-      <div className="text-[11px] text-slate-600 pt-2 border-t border-slate-200/80 space-y-0.5">
+      <div className="text-[11px] text-slate-600 dark:text-slate-400 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-0.5">
         <div className="truncate">
-          Pagamento: <span className="font-medium text-slate-800">{paymentLabel}</span>
+          Pagamento:{' '}
+          <span className="font-semibold text-slate-800 dark:text-slate-200">
+            {paymentLabel}
+          </span>
           {' · '}
-          <span className="font-medium text-slate-800">
+          <span className="font-semibold text-slate-800 dark:text-slate-200">
             {order.paymentStatus === 'pago'
               ? 'Pago'
               : order.paymentReleased
@@ -199,35 +205,37 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
               : 'Aguardando conferência'}
           </span>
         </div>
-        <div className="truncate text-slate-500">
+        <div className="truncate text-slate-600 dark:text-slate-400">
           Entrega: {order.deliveryAddress}
         </div>
       </div>
 
       {error && (
-        <div className="px-2.5 py-1.5 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-800">
+        <div className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 rounded-lg text-[11px] text-rose-800 dark:text-rose-200">
           {error}
         </div>
       )}
 
       {mode === 'client' && order.deliveryNearbyAt && !isDelivered && !isCanceled && (
-        <div className="text-emerald-700 font-medium">Entrega próxima.</div>
+        <div className="text-emerald-700 dark:text-emerald-300 font-medium">
+          Entrega próxima.
+        </div>
       )}
       {/* Operational actions are available in the attendant view. */}
       {mode === 'staff' && (isCanceled ? (
-        <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-[11px] font-medium text-red-800 flex items-center gap-1.5">
+        <div className="px-3 py-2 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 rounded-lg text-[11px] font-medium text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
           <XCircle className="w-3.5 h-3.5 shrink-0" />
           <span>Pedido cancelado no fluxo operacional.</span>
         </div>
       ) : isDelivered ? (
-        <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+        <div className="px-3 py-2 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 rounded-lg text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>Pedido entregue com sucesso.</span>
         </div>
       ) : isHumanInterventionNeeded ? (
-        <div className="space-y-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
-          <div className="flex items-start gap-1.5 text-[11px] text-amber-900">
-            <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+        <div className="space-y-2 p-2.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-lg">
+          <div className="flex items-start gap-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
             <span>
               {order.pendingReason ||
                 'Pendência detectada. Resolva com o atendente antes de liberar o pagamento.'}
@@ -237,7 +245,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
             type="button"
             disabled={busyAction !== null}
             onClick={() => triggerStep('resolver_pendencia')}
-            className="w-full min-h-[38px] px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:bg-amber-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full min-h-[38px] px-3 py-1.5 bg-amber-700 hover:bg-amber-800 dark:bg-amber-500 dark:hover:bg-amber-400 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <UserCheck className="w-3.5 h-3.5" />
             <span>
@@ -252,7 +260,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
           type="button"
           disabled={busyAction !== null}
           onClick={() => triggerStep('separar')}
-          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[40px] px-3 py-2 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <Boxes className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -267,7 +275,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
           type="button"
           disabled={busyAction !== null}
           onClick={() => triggerStep('conferencia')}
-          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[40px] px-3 py-2 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -283,13 +291,14 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
             type="button"
             disabled={busyAction !== null}
             onClick={() => triggerStep('pendencias_ok')}
-            className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
           >
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             <span>
               {busyAction === 'pendencias_ok'
                 ? 'Liberando pagamento...'
-                : order.paymentMethod === 'dinheiro'
+                : order.paymentMethod === 'dinheiro' ||
+                  order.paymentMethod === 'faturado'
                 ? 'Sem pendências: Liberar despacho'
                 : 'Sem pendências: Liberar tela de pagamento'}
             </span>
@@ -298,9 +307,9 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
             type="button"
             disabled={busyAction !== null}
             onClick={() => triggerStep('pendencias_problema')}
-            className="w-full min-h-[38px] px-3 py-1.5 bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 text-xs font-medium rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full min-h-[38px] px-3 py-1.5 bg-white dark:bg-amber-950/50 hover:bg-amber-50 dark:hover:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
               {busyAction === 'pendencias_problema'
                 ? 'Registrando pendência...'
@@ -309,8 +318,8 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
           </button>
         </div>
       ) : isAwaitingCustomerPayment ? (
-        <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start gap-2">
-          <CreditCard className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+        <div className="px-3 py-2.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-lg text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+          <CreditCard className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
           <span>
             Conclua o pagamento ({paymentLabel}) no cartão acima para aprovar e liberar o despacho.
           </span>
@@ -320,7 +329,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
           type="button"
           disabled={busyAction !== null}
           onClick={() => triggerStep('despacho')}
-          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[40px] px-3 py-2 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <PackageOpen className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -335,7 +344,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
           type="button"
           disabled={busyAction !== null}
           onClick={() => triggerStep('rota')}
-          className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[40px] px-3 py-2 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <Truck className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -350,7 +359,7 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
           type="button"
           disabled={busyAction !== null}
           onClick={() => triggerStep('entregue')}
-          className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -362,15 +371,19 @@ export const OrderChatCard: React.FC<OrderChatCardProps> = ({
       ) : null)}
       {mode === 'staff' && order.stage === 'rota' && (
         order.deliveryNearbyAt ? (
-          <div className="text-emerald-700 font-medium">Cliente notificado sobre a entrega próxima.</div>
+          <div className="text-emerald-700 dark:text-emerald-300 font-medium">
+            Cliente notificado sobre a entrega próxima.
+          </div>
         ) : (
           <button
             type="button"
             disabled={busyAction !== null}
             onClick={() => void handleNotifyNearDelivery()}
-            className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 text-white font-semibold rounded-lg"
+            className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-semibold rounded-lg cursor-pointer"
           >
-            {busyAction === 'notificar' ? 'Notificando…' : 'Notificar cliente: entrega próxima'}
+            {busyAction === 'notificar'
+              ? 'Notificando…'
+              : 'Notificar cliente: entrega próxima'}
           </button>
         )
       )}

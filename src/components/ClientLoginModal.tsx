@@ -33,6 +33,9 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
   const [companyName, setCompanyName] = useState(
     initialSession?.companyName ?? ''
   );
+  const [billedOrdersEnabled, setBilledOrdersEnabled] = useState<boolean>(
+    Boolean(initialSession?.billedOrdersEnabled)
+  );
   const [branch, setBranch] = useState(initialSession?.branch ?? BRANCHES[0]);
   const [error, setError] = useState('');
 
@@ -71,6 +74,7 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
       city: city.trim(),
       address: address.trim(),
       companyName: accountType === 'b2b' ? companyName.trim() : undefined,
+      billedOrdersEnabled: accountType === 'b2b' ? billedOrdersEnabled : false,
       profileType: accountType,
       isAnonymous: false,
       origin: initialSession?.origin ?? entryOrigin,
@@ -119,6 +123,7 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
         city: 'Campinas - SP',
         address: 'Av. Brasil, 1850 - Jardim Chapadão, Campinas - SP',
         companyName: 'Oficina Mecânica Alfa',
+        billedOrdersEnabled: true,
         profileType: 'b2b',
         isAnonymous: false,
         origin: initialSession?.origin ?? entryOrigin,
@@ -277,22 +282,43 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
           </div>
 
           {accountType === 'b2b' && (
-            <div>
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="modal-company"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Nome da oficina / empresa
+                </label>
+                <input
+                  id="modal-company"
+                  type="text"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="Ex.: Oficina Mecânica Alfa"
+                  className="w-full h-11 px-3 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  required
+                />
+              </div>
+
               <label
-                htmlFor="modal-company"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+                htmlFor="modal-billed-enabled"
+                className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer"
               >
-                Nome da oficina / empresa
+                <input
+                  id="modal-billed-enabled"
+                  type="checkbox"
+                  checked={billedOrdersEnabled}
+                  onChange={(e) => setBilledOrdersEnabled(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+                />
+                <span className="text-xs leading-snug text-slate-700">
+                  <strong className="font-semibold text-slate-900 block">
+                    Pedido faturado previamente habilitado
+                  </strong>
+                  Libera a opção <strong>Faturado (Empresa)</strong> no fechamento de pedidos no chat.
+                </span>
               </label>
-              <input
-                id="modal-company"
-                type="text"
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                placeholder="Ex.: Oficina Mecânica Alfa"
-                className="w-full h-11 px-3 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                required
-              />
             </div>
           )}
 
@@ -347,7 +373,7 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
                 onClick={() => handleQuickPreset('b2b')}
                 className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-800 cursor-pointer"
               >
-                Oficina Alfa · Campinas
+                Oficina Alfa · Faturado
               </button>
               <button
                 type="button"

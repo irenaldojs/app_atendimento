@@ -6,6 +6,7 @@ import {
   OrderStage,
   OrderTimelineEvent,
   PaymentMethod,
+  QuoteItem,
 } from '../types/chat';
 
 export interface StageMeta {
@@ -138,6 +139,7 @@ export async function createOrder(payload: {
   customerPhone: string;
   deliveryAddress: string;
   quoteNumber?: string;
+  items?: QuoteItem[];
   amount: number;
   paymentMethod?: PaymentMethod;
   paymentStatus?: 'pendente' | 'aguardando' | 'pago';
@@ -304,6 +306,8 @@ export async function runOrderStepAction(
         noteOverride ||
         (order.paymentMethod === 'dinheiro'
           ? 'Conferência aprovada sem pendências. Pedido em Dinheiro liberado para despacho.'
+          : order.paymentMethod === 'faturado'
+          ? 'Conferência aprovada sem pendências. Pedido Faturado (empresa) liberado para despacho.'
           : 'Conferência aprovada sem pendências. Tela de pagamento liberada no chat.'),
     });
     return res.order;

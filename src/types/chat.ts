@@ -10,6 +10,7 @@ export interface UserSession {
   city?: string;
   address?: string;
   companyName?: string;
+  billedOrdersEnabled?: boolean;
   profileType: UserProfileType;
   isAnonymous: boolean;
   origin: EntryOrigin;
@@ -79,7 +80,7 @@ export type BotStage =
   | 'checkout_payment_method'
   | 'checkout_awaiting_payment';
 
-export type PaymentMethod = 'pix' | 'credito' | 'dinheiro';
+export type PaymentMethod = 'pix' | 'credito' | 'dinheiro' | 'faturado';
 
 export type OrderStage =
   | 'fechar_pedido'
@@ -123,6 +124,7 @@ export interface OrderRecord {
   customerPhone: string;
   deliveryAddress: string;
   quoteNumber?: string;
+  items?: QuoteItem[];
   amount: number;
   paymentMethod?: PaymentMethod;
   paymentStatus: 'pendente' | 'aguardando' | 'pago';
@@ -154,6 +156,7 @@ export interface QuoteItem {
 export interface QuoteCardData {
   quoteNumber: string;
   erpCode?: string;
+  vehicleLabel?: string;
   validUntil: string;
   status: 'pendente' | 'aprovado' | 'alteracao' | 'recusado';
   items: QuoteItem[];
@@ -195,6 +198,7 @@ export interface ChatMessage {
   imageUrl?: string;
   orderEvent?: OrderTimelineEvent;
   orderCardCode?: string;
+  visibility?: 'all' | 'client_only' | 'attendant_only';
 }
 
 export type QueueBucket = 'fila' | 'abertas' | 'aguardando' | 'encerradas';
@@ -215,6 +219,7 @@ export interface ChatConversation {
   orderStage?: OrderStage;
   syncedOrderEventIds?: string[];
   companyName?: string;
+  billedOrdersEnabled?: boolean;
   origin?: EntryOrigin;
   category: ChatCategory;
   status: ChatStatus;

@@ -184,56 +184,68 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
 
   if (!activeChat) {
     return (
-      <div className="p-4 text-xs text-slate-500">
-        Selecione um atendimento para gerenciar o fluxo do pedido.
+      <div className="p-3.5">
+        <div className="p-4 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-600 dark:text-slate-400 shadow-2xs">
+          Selecione um atendimento para gerenciar o fluxo do pedido.
+        </div>
       </div>
     );
   }
 
   if (!order) {
     return (
-      <div className="p-4 space-y-4">
-        <div className="space-y-1.5">
-          <h3 className="font-display text-sm font-bold text-slate-900">
-            Fluxo do Pedido (8 etapas)
-          </h3>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Este atendimento ainda não possui um pedido aberto. Antes do
-            pagamento, todo pedido passa por Separar, Conferir e Ver
-            Pendências.
-          </p>
+      <div className="p-3.5 space-y-3 overflow-y-auto flex-1">
+        <div className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-3">
+          <div className="space-y-1">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Fluxo do Pedido (8 etapas)
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Este atendimento ainda não possui um pedido aberto. Antes do
+              pagamento, todo pedido passa por Separar, Conferir e Ver
+              Pendências.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={creating}
+            onClick={async () => {
+              setCreating(true);
+              try {
+                await onCreateOrderForChat();
+              } finally {
+                setCreating(false);
+              }
+            }}
+            className="w-full min-h-[42px] px-4 py-2 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:bg-slate-400 dark:disabled:bg-slate-700 text-white dark:text-slate-950 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <PlusCircle className="w-4 h-4" />
+            <span>
+              {creating ? 'Abrindo pedido...' : 'Abrir pedido em Fechar pedido'}
+            </span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          disabled={creating}
-          onClick={async () => {
-            setCreating(true);
-            try {
-              await onCreateOrderForChat();
-            } finally {
-              setCreating(false);
-            }
-          }}
-          className="w-full min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <PlusCircle className="w-4 h-4" />
-          <span>
-            {creating ? 'Abrindo pedido...' : 'Abrir pedido em Fechar pedido'}
-          </span>
-        </button>
-
-        <div className="pt-3 border-t border-slate-200 space-y-1.5">
-          <div className="text-[11px] font-semibold text-slate-500">
+        <div className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
             Etapas configuradas na API
           </div>
-          <ol className="space-y-1 text-xs text-slate-600">
+          <ol className="divide-y divide-slate-200 dark:divide-slate-800 text-xs text-slate-700 dark:text-slate-300">
             {ORDER_PIPELINE_STAGES.map((st, idx) => (
-              <li key={st.id} className="flex items-center justify-between gap-2">
-                <span>
-                  {idx + 1}. {st.label}
+              <li
+                key={st.id}
+                className="py-1.5 flex items-center justify-between gap-2"
+              >
+                <span className="font-medium">
+                  <span className="font-mono text-slate-500 dark:text-slate-400 mr-1 tabular-nums">
+                    {idx + 1}.
+                  </span>
+                  {st.label}
                 </span>
-                <span className="text-[11px] text-slate-400">{st.ownerLabel}</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {st.ownerLabel}
+                </span>
               </li>
             ))}
           </ol>
@@ -245,7 +257,9 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
   const isCanceled = order.stage === 'cancelado';
   const isPostPaymentReady =
     order.paymentReleased &&
-    (order.paymentMethod === 'dinheiro' || order.paymentStatus === 'pago');
+    (order.paymentMethod === 'dinheiro' ||
+      order.paymentMethod === 'faturado' ||
+      order.paymentStatus === 'pago');
 
   const isActionDisabled = (action: SectorActionDef): boolean => {
     if (submitting || isCanceled) return true;
@@ -323,7 +337,9 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
         pendencyOutcome: action.pendencyOutcome,
         requiresHumanIntervention: action.requiresHumanIntervention,
         paymentStatus:
-          action.stage === 'pagamento' && order.paymentMethod === 'dinheiro'
+          action.stage === 'pagamento' &&
+          (order.paymentMethod === 'dinheiro' ||
+            order.paymentMethod === 'faturado')
             ? 'pago'
             : undefined,
       });
@@ -424,11 +440,11 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
   ];
 
   return (
-    <div className="p-4 space-y-5 overflow-y-auto flex-1">
+    <div className="p-3.5 space-y-3 overflow-y-auto flex-1">
       {/* Multiple Orders Selector when chat has 2+ orders */}
       {orders.length > 1 && onSelectOrder && (
-        <section className="space-y-1.5">
-          <div className="text-[11px] font-semibold text-slate-500">
+        <section className="p-3 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
             Pedidos neste chat ({orders.length})
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -441,8 +457,8 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                   onClick={() => onSelectOrder(ord.orderCode)}
                   className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
                     selected
-                      ? 'bg-slate-900 border-slate-900 text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      ? 'bg-[#0F172A] dark:bg-amber-400 border-[#0F172A] dark:border-amber-400 text-white dark:text-slate-950'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
                 >
                   {ord.orderCode}
@@ -454,39 +470,43 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
       )}
 
       {/* Order Summary */}
-      <section className="space-y-1.5 pb-4 border-b border-slate-200">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+      <section className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-1.5">
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+          <span className="font-mono text-sm font-bold text-slate-900 dark:text-amber-300 tabular-nums">
             {order.orderCode}
           </span>
-          <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+          <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 tabular-nums">
             {formatBRL(order.amount)}
           </span>
         </div>
-        <div className="text-xs text-slate-700 font-semibold">
+        <div className="text-xs text-slate-800 dark:text-slate-100 font-semibold pt-0.5">
           Etapa atual: {STAGE_LABEL_MAP[order.stage]}
         </div>
-        <div className="text-[11px] text-slate-500">
+        <div className="text-[11px] text-slate-600 dark:text-slate-400">
           Setor: {order.currentSector} · Resp.: {order.currentResponsible}
         </div>
-        <div className="text-[11px] text-slate-500">
+        <div className="text-[11px] text-slate-600 dark:text-slate-400">
           Entrega: {order.deliveryAddress}
         </div>
-        <div className="text-[11px] text-slate-500">
+        <div className="text-[11px] text-slate-600 dark:text-slate-400">
           Pagamento:{' '}
-          <span className="font-medium text-slate-700">
+          <span className="font-semibold text-slate-800 dark:text-slate-200">
             {order.paymentMethod === 'pix'
               ? 'Pix'
               : order.paymentMethod === 'credito'
               ? 'Cartão de crédito'
               : order.paymentMethod === 'dinheiro'
               ? 'Dinheiro'
+              : order.paymentMethod === 'faturado'
+              ? 'Faturado (Empresa)'
               : 'A definir'}
           </span>{' '}
           · Status:{' '}
-          <span className="font-medium text-slate-700">
+          <span className="font-semibold text-slate-800 dark:text-slate-200">
             {order.paymentStatus === 'pago'
-              ? 'Pago'
+              ? order.paymentMethod === 'faturado'
+                ? 'Faturado (liberado)'
+                : 'Pago'
               : order.paymentReleased
               ? 'Liberado no chat'
               : 'Bloqueado (pré-pagamento)'}
@@ -496,29 +516,31 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
 
       {/* Pre-payment verification gate */}
       {!isCanceled && (
-        <section className="space-y-2.5 pb-4 border-b border-slate-200">
-          <div className="text-xs font-semibold text-slate-700">
-            Trava pré-pagamento (obrigatória antes do checkout)
+        <section className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2.5">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+            Trava pré-pagamento
           </div>
 
           <div className="grid grid-cols-2 gap-1.5">
             {prePaymentChecks.map((item) => (
               <div
                 key={item.label}
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 ${
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
                   item.warn
-                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
                     : item.done
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 {item.warn ? (
-                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 ) : (
                   <Check
                     className={`w-3.5 h-3.5 shrink-0 ${
-                      item.done ? 'text-emerald-600' : 'text-slate-300'
+                      item.done
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-400 dark:text-slate-500'
                     }`}
                   />
                 )}
@@ -529,14 +551,14 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
 
           {order.requiresHumanIntervention &&
             !order.humanInterventionResolved && (
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
-                <div className="flex items-start gap-2 text-xs text-amber-900">
-                  <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl space-y-2.5">
+                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                  <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <div className="font-semibold">
                       Intervenção humana necessária
                     </div>
-                    <p className="text-[11px] text-amber-800 leading-snug">
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
                       {order.pendingReason ||
                         'Foi detectado um problema na etapa de Pendências. Resolva com o cliente antes de liberar o pagamento.'}
                     </p>
@@ -551,7 +573,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                       'Pendência tratada pelo atendente no chat. Pagamento liberado ao cliente.'
                     )
                   }
-                  className="w-full min-h-[38px] px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:bg-amber-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-amber-700 hover:bg-amber-800 dark:bg-amber-500 dark:hover:bg-amber-400 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <UserCheck className="w-3.5 h-3.5" />
                   <span>Resolver pendência e liberar pagamento</span>
@@ -564,7 +586,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting}
               onClick={handleAutoPrePayment}
-              className="w-full min-h-[40px] px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-2 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 shrink-0" />
               <span>
@@ -578,7 +600,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting}
               onClick={() => handleStepAction('separar', 'Separação')}
-              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
             >
               <Boxes className="w-3.5 h-3.5 shrink-0" />
               <span>Avançar passo: Separar peças</span>
@@ -591,7 +613,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting}
               onClick={() => handleStepAction('conferencia', 'Conferência')}
-              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
             >
               <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
               <span>Avançar passo: Conferência</span>
@@ -607,7 +629,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 onClick={() =>
                   handleStepAction('pendencias_ok', 'Conferência sem pendências')
                 }
-                className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Sem pendências: Liberar tela de pagamento</span>
@@ -618,7 +640,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 onClick={() =>
                   handleStepAction('pendencias_problema', 'Pendência registrada')
                 }
-                className="w-full min-h-[38px] px-3 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full min-h-[38px] px-3 py-1.5 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>Apontar pendência (intervenção humana)</span>
@@ -628,11 +650,13 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
 
           {order.stage === 'pagamento' &&
             order.paymentMethod !== 'dinheiro' &&
+            order.paymentMethod !== 'faturado' &&
             order.paymentStatus !== 'pago' && (
-              <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 flex items-start gap-2">
-                <CreditCard className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="px-3 py-2.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <CreditCard className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span>
-                  Aguardando cliente preencher e confirmar o pagamento no cartão dentro do chat.
+                  Aguardando cliente preencher e confirmar o pagamento no cartão
+                  dentro do chat.
                 </span>
               </div>
             )}
@@ -642,7 +666,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting}
               onClick={() => handleStepAction('despacho', 'Despacho')}
-              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
             >
               <PackageOpen className="w-3.5 h-3.5 shrink-0" />
               <span>Avançar passo: Aprovar e Despachar</span>
@@ -655,7 +679,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting}
               onClick={() => handleStepAction('rota', 'Rota')}
-              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
             >
               <Truck className="w-3.5 h-3.5 shrink-0" />
               <span>Avançar passo: Sair para rota</span>
@@ -668,7 +692,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting}
               onClick={() => handleStepAction('entregue', 'Entrega concluída')}
-              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[40px] px-3 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
             >
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>Avançar passo: Confirmar entregue</span>
@@ -678,8 +702,8 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
       )}
 
       {/* Optional Operator + Observation Note */}
-      <section className="space-y-2">
-        <div className="text-xs font-semibold text-slate-700">
+      <section className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2.5">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
           Dados para a próxima movimentação
         </div>
         <input
@@ -687,23 +711,23 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
           value={operatorInput}
           onChange={(e) => setOperatorInput(e.target.value)}
           placeholder={`Responsável (padrão: ${attendantName} ou setor)`}
-          className="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+          className="w-full h-9 px-3 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 shadow-2xs focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-500/25"
         />
         <textarea
           rows={2}
           value={noteInput}
           onChange={(e) => setNoteInput(e.target.value)}
           placeholder="Observação para o chat / histórico (ex.: falta 1 coxim, NF-e emitida...)"
-          className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 resize-none focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+          className="w-full p-2.5 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 resize-none shadow-2xs focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-500/25"
         />
       </section>
 
       {feedback && (
         <div
-          className={`px-3 py-2 rounded-lg text-xs border ${
+          className={`px-3 py-2.5 rounded-xl text-xs font-medium border ${
             feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-800'
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200'
           }`}
         >
           {feedback.text}
@@ -711,9 +735,9 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
       )}
 
       {/* Section 1: Chat Attendant Controls */}
-      <section className="space-y-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-          <UserCheck className="w-3.5 h-3.5" />
+      <section className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2.5">
+        <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+          <UserCheck className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
           <span>Atendente do Chat (via API)</span>
         </div>
 
@@ -727,7 +751,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 'Pedido conferido pelo atendente no chat e encaminhado para separação.'
               )
             }
-            className="min-h-[38px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer"
+            className="min-h-[38px] px-3 py-1.5 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 disabled:opacity-50 text-white dark:text-slate-950 text-xs font-semibold rounded-lg flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
             <span>Confirmar Fechar pedido</span>
             <Send className="w-3.5 h-3.5 shrink-0" />
@@ -756,7 +780,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 ? 'Execute Separar e Conferência primeiro'
                 : undefined
             }
-            className="min-h-[38px] px-3 py-1.5 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 border border-amber-200 text-amber-900 text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer disabled:cursor-not-allowed"
+            className="min-h-[38px] px-3 py-1.5 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-950/80 disabled:opacity-45 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-semibold rounded-lg flex items-center justify-between gap-2 cursor-pointer disabled:cursor-not-allowed"
           >
             <span>Sinalizar Pendência (intervenção humana)</span>
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -782,7 +806,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 ? 'Passe por Separar, Conferir e Ver Pendências antes'
                 : undefined
             }
-            className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-200 text-slate-800 text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer disabled:cursor-not-allowed"
+            className="min-h-[38px] px-3 py-1.5 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-xs font-semibold rounded-lg flex items-center justify-between gap-2 cursor-pointer disabled:cursor-not-allowed"
           >
             <span>Solicitar Pagamento no chat</span>
             <CreditCard className="w-3.5 h-3.5 shrink-0" />
@@ -793,14 +817,14 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
               type="button"
               disabled={submitting || isCanceled}
               onClick={() => setConfirmCancel(true)}
-              className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-red-50 disabled:opacity-50 border border-slate-200 text-red-700 text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer"
+              className="min-h-[38px] px-3 py-1.5 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 disabled:opacity-45 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold rounded-lg flex items-center justify-between gap-2 cursor-pointer"
             >
               <span>Cancelar pedido</span>
               <XCircle className="w-3.5 h-3.5 shrink-0" />
             </button>
           ) : (
-            <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg space-y-2">
-              <div className="text-[11px] font-medium text-red-900">
+            <div className="p-2.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 rounded-lg space-y-2">
+              <div className="text-[11px] font-semibold text-rose-900 dark:text-rose-200">
                 Confirmar cancelamento de {order.orderCode}?
               </div>
               <div className="flex gap-2">
@@ -813,14 +837,14 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                       'Pedido cancelado pelo atendente conforme solicitação.'
                     )
                   }
-                  className="flex-1 h-8 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-md cursor-pointer"
+                  className="flex-1 h-8 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-md cursor-pointer"
                 >
                   Confirmar
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmCancel(false)}
-                  className="flex-1 h-8 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-md cursor-pointer"
+                  className="flex-1 h-8 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-md cursor-pointer"
                 >
                   Voltar
                 </button>
@@ -831,15 +855,15 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
       </section>
 
       {/* Section 2: Other Sectors via Webhook API */}
-      <section className="pt-4 border-t border-slate-200 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-slate-500">
+      <section className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
             Outros Setores (Webhook API)
           </div>
           <button
             type="button"
             onClick={() => setShowWebhookDocs((v) => !v)}
-            className="text-[11px] font-medium text-slate-600 hover:text-slate-900 flex items-center gap-1 cursor-pointer"
+            className="text-[11px] font-semibold text-slate-700 dark:text-amber-300 hover:text-slate-900 dark:hover:text-amber-200 flex items-center gap-1 cursor-pointer"
           >
             <Code2 className="w-3.5 h-3.5" />
             <span>{showWebhookDocs ? 'Ocultar JSON' : 'Ver endpoint'}</span>
@@ -847,7 +871,7 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
         </div>
 
         {showWebhookDocs && (
-          <div className="p-2.5 bg-slate-900 text-slate-100 rounded-lg text-[10px] font-mono space-y-1.5 overflow-x-auto">
+          <div className="p-2.5 bg-slate-950 border border-slate-700 text-slate-100 rounded-lg text-[10px] font-mono space-y-1.5 overflow-x-auto">
             <div className="text-amber-300">
               POST /api/webhooks/sector-event
             </div>
@@ -870,14 +894,20 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 onClick={() => runExternalSectorWebhook(action)}
                 className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 transition-colors ${
                   disabled
-                    ? 'opacity-45 bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
+                    ? 'opacity-45 bg-slate-100 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-500 cursor-not-allowed'
                     : isCurrent
-                    ? 'bg-slate-100 border-slate-400 text-slate-900 cursor-pointer'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer'
+                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-400 dark:border-amber-500 text-slate-900 dark:text-amber-200 font-semibold cursor-pointer'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer'
                 }`}
               >
                 <span className="truncate">{action.label}</span>
-                <Icon className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                <Icon
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isCurrent && !disabled
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                />
               </button>
             );
           })}
@@ -885,27 +915,27 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
       </section>
 
       {/* Section 3: Timeline History */}
-      <section className="pt-4 border-t border-slate-200 space-y-2.5">
-        <div className="text-xs font-semibold text-slate-500">
+      <section className="p-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xs space-y-2.5">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 pb-1.5 border-b border-slate-200 dark:border-slate-800">
           Histórico de passagens ({order.timeline.length})
         </div>
         <div className="space-y-2">
           {[...order.timeline].reverse().map((evt) => (
             <div
               key={evt.id}
-              className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1 text-[11px]"
+              className="p-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-lg space-y-1 text-[11px]"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
                   {STAGE_LABEL_MAP[evt.stage]}
                 </span>
-                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {formatTime(evt.timestamp)}
                 </span>
               </div>
-              <div className="text-slate-600">
+              <div className="text-slate-700 dark:text-slate-300">
                 {evt.operator} · {evt.sector} ·{' '}
-                <span className="font-medium">
+                <span className="font-semibold">
                   {evt.source === 'setor_api'
                     ? 'Setor API'
                     : evt.source === 'cliente_chat'
@@ -914,7 +944,9 @@ export const OrderWorkflowPanel: React.FC<OrderWorkflowPanelProps> = ({
                 </span>
               </div>
               {evt.note && (
-                <div className="text-slate-500 leading-snug">{evt.note}</div>
+                <div className="text-slate-600 dark:text-slate-400 leading-snug">
+                  {evt.note}
+                </div>
               )}
             </div>
           ))}

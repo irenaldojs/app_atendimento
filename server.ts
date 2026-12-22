@@ -1,9 +1,8 @@
-import { MAX_IMAGE_BYTES, MEDIA_TTL_MS } from './src/shared/mediaLimits';
+import { MAX_IMAGE_BYTES, MEDIA_TTL_MS } from './src/shared/mediaLimits.ts';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import https from 'https';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import {
   authenticateUser,
   loadOrdersFromDb,
@@ -23,7 +22,7 @@ import {
   resetChatsInDb,
   saveChatToDb,
   saveMediaRecord,
-} from './db';
+} from './db.ts';
 
 type OrderStage =
   | 'fechar_pedido'
@@ -60,6 +59,14 @@ interface OrderTimelineEvent {
   timestamp: string;
 }
 
+interface OrderItemRecord {
+  code: string;
+  description: string;
+  brand: string;
+  qty: number;
+  unitPrice: number;
+}
+
 interface OrderRecord {
   orderCode: string;
   chatId: string;
@@ -67,8 +74,9 @@ interface OrderRecord {
   customerPhone: string;
   deliveryAddress: string;
   quoteNumber?: string;
+  items?: OrderItemRecord[];
   amount: number;
-  paymentMethod?: 'pix' | 'credito' | 'dinheiro';
+  paymentMethod?: 'pix' | 'credito' | 'dinheiro' | 'faturado';
   paymentStatus: 'pendente' | 'aguardando' | 'pago';
   stage: OrderStage;
   currentSector: string;
@@ -108,6 +116,7 @@ interface ChatMessageRecord {
   quote?: {
     quoteNumber: string;
     erpCode?: string;
+    vehicleLabel?: string;
     validUntil: string;
     status: 'pendente' | 'aprovado' | 'alteracao' | 'recusado';
     items: {
@@ -135,6 +144,7 @@ interface ChatMessageRecord {
   imageUrl?: string;
   orderEvent?: OrderTimelineEvent;
   orderCardCode?: string;
+  visibility?: 'all' | 'client_only' | 'attendant_only';
 }
 
 interface ChatConversationRecord {
@@ -146,13 +156,14 @@ interface ChatConversationRecord {
   customerCity?: string;
   customerAddress?: string;
   deliveryAddress?: string;
-  paymentMethod?: 'pix' | 'credito' | 'dinheiro';
+  paymentMethod?: 'pix' | 'credito' | 'dinheiro' | 'faturado';
   approvedQuoteTotal?: number;
   approvedQuoteNumber?: string;
   orderCode?: string;
   orderStage?: OrderStage;
   syncedOrderEventIds?: string[];
   companyName?: string;
+  billedOrdersEnabled?: boolean;
   origin?: 'whatsapp' | 'instagram' | 'facebook' | 'direto';
   category:
     | 'orcamento'
@@ -207,6 +218,7 @@ interface UserSessionPayload {
   city?: string;
   address?: string;
   companyName?: string;
+  billedOrdersEnabled?: boolean;
   profileType?: 'b2c' | 'b2b' | 'anon' | 'attendant';
   isAnonymous?: boolean;
   origin?: 'whatsapp' | 'instagram' | 'facebook' | 'direto';
@@ -691,9 +703,10 @@ function createInitialChats(): ChatConversationRecord[] {
 }
 
 initDatabase();
-let ordersStore: OrderRecord[] = loadOrdersFromDb<OrderRecord>();
-let chatsStore: ChatConversationRecord[] = loadChatsFromDb(createInitialChats);
-let vehiclesStore: Record<string, VehicleRecord[]> = { ...createInitialVehicles(), ...loadVehicleListsFromDb<VehicleRecord>() };
+// Pure in-memory store starting clean (no mocked conversations) for real Client <-> Attendant chat
+let ordersStore: OrderRecord[] = [];
+let chatsStore: ChatConversationRecord[] = [];
+let vehiclesStore: Record<string, VehicleRecord[]> = {};
 let typingStore: Record<string, { authorName: string; expiresAt: number }> = {};
 
 function getLatestQuoteInChat(chat: ChatConversationRecord) {
@@ -940,8 +953,12 @@ function syncOrderEventsIntoServerChat(
 
     const hasPaymentCard = messages.some((m) => m.payment?.orderCode === order.orderCode);
     const shouldAttachPaymentCard =
-      evt.stage === 'pagamento' && order.paymentReleased &&
-      order.paymentStatus !== 'pago' && order.paymentMethod !== 'dinheiro' && !hasPaymentCard;
+      evt.stage === 'pagamento' &&
+      order.paymentReleased &&
+      order.paymentStatus !== 'pago' &&
+      order.paymentMethod !== 'dinheiro' &&
+      order.paymentMethod !== 'faturado' &&
+      !hasPaymentCard;
     if (!shouldAttachPaymentCard) continue;
 
     const method = order.paymentMethod === 'credito' ? 'credito' : 'pix';
@@ -1023,11 +1040,15 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
 
   app.use(express.json());
+  app.use('/api', (_req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
-      storage: 'sqlite',
+      storage: 'memory',
       dbPath: getDbPath(),
       chatsCount: chatsStore.length,
       ordersCount: ordersStore.length,
@@ -1244,6 +1265,10 @@ async function startServer() {
         customerCity: session.city || existing.customerCity,
         customerAddress: session.address || existing.customerAddress,
         companyName: session.companyName || existing.companyName,
+        billedOrdersEnabled:
+          typeof session.billedOrdersEnabled === 'boolean'
+            ? session.billedOrdersEnabled
+            : existing.billedOrdersEnabled,
       };
       chatsStore[existingIndex] = updated;
       saveChatToDb(updated);
@@ -1275,6 +1300,7 @@ async function startServer() {
       customerCity: session.city,
       customerAddress: session.address,
       companyName: session.companyName,
+      billedOrdersEnabled: Boolean(session.billedOrdersEnabled),
       origin: session.origin || 'direto',
       category: 'orcamento',
       status: 'bot',
@@ -2035,6 +2061,17 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/chats/clear', (_req: Request, res: Response) => {
+    chatsStore = [];
+    resetChatsInDb([]);
+    ordersStore = [];
+    clearOrdersFromDb();
+    vehiclesStore = {};
+    clearVehicleListsFromDb();
+    typingStore = {};
+    res.json({ chats: [], orders: [] });
+  });
+
   app.post('/api/chats/reset', (_req: Request, res: Response) => {
     chatsStore = createInitialChats();
     resetChatsInDb(chatsStore);
@@ -2176,6 +2213,7 @@ async function startServer() {
       customerPhone: body.customerPhone || '',
       deliveryAddress: body.deliveryAddress || 'Retirada no balcão',
       quoteNumber: body.quoteNumber,
+      items: Array.isArray(body.items) ? body.items : undefined,
       amount: typeof body.amount === 'number' ? body.amount : 0,
       paymentMethod: body.paymentMethod,
       paymentStatus: body.paymentStatus || 'pendente',
@@ -2317,6 +2355,7 @@ async function startServer() {
       }
       if (
         current.paymentMethod !== 'dinheiro' &&
+        current.paymentMethod !== 'faturado' &&
         current.paymentStatus !== 'pago' &&
         paymentStatus !== 'pago'
       ) {
@@ -2380,6 +2419,8 @@ async function startServer() {
           note:
             current.paymentMethod === 'dinheiro'
               ? 'Verificação concluída sem pendências. Pagamento em Dinheiro liberado para despacho.'
+              : current.paymentMethod === 'faturado'
+              ? 'Verificação concluída sem pendências. Pedido Faturado (empresa) liberado para despacho.'
               : 'Verificação concluída sem pendências. Pagamento liberado ao cliente no chat.',
           timestamp: releaseTime,
         });
@@ -2407,7 +2448,9 @@ async function startServer() {
 
     const nextPaymentStatus: OrderRecord['paymentStatus'] =
       paymentStatus ??
-      (nextStage === 'pagamento' && current.paymentMethod === 'dinheiro'
+      (nextStage === 'pagamento' &&
+      (current.paymentMethod === 'dinheiro' ||
+        current.paymentMethod === 'faturado')
         ? 'pago'
         : nextPaymentReleased && current.paymentStatus === 'pendente'
         ? 'aguardando'
@@ -2523,6 +2566,8 @@ async function startServer() {
           note:
             current.paymentMethod === 'dinheiro'
               ? 'Pré-pagamento validado. Pedido em Dinheiro liberado para despacho.'
+              : current.paymentMethod === 'faturado'
+              ? 'Pré-pagamento validado. Pedido Faturado (empresa) liberado para despacho.'
               : 'Pré-pagamento validado. Tela de pagamento liberada ao cliente no chat.',
           timestamp: new Date(baseTime + 60).toISOString(),
         });
@@ -2539,7 +2584,10 @@ async function startServer() {
         requiresHumanIntervention: false,
         paymentReleased: true,
         paymentStatus:
-          current.paymentMethod === 'dinheiro' ? 'pago' : 'aguardando',
+          current.paymentMethod === 'dinheiro' ||
+          current.paymentMethod === 'faturado'
+            ? 'pago'
+            : 'aguardando',
         pendingReason: undefined,
         updatedAt: new Date(baseTime + 60).toISOString(),
         timeline: [...current.timeline, ...added],
@@ -2563,6 +2611,7 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2581,10 +2630,11 @@ async function startServer() {
     });
   }
 
-  const keyPath = process.env.SSL_KEY_PATH || path.resolve(import.meta.dirname, 'certs/key.pem');
-  const certPath = process.env.SSL_CERT_PATH || path.resolve(import.meta.dirname, 'certs/cert.pem');
+  const baseDir = import.meta.dirname || process.cwd();
+  const keyPath = process.env.SSL_KEY_PATH || path.resolve(baseDir, 'certs/key.pem');
+  const certPath = process.env.SSL_CERT_PATH || path.resolve(baseDir, 'certs/cert.pem');
   const useHttps =
-    process.env.DISABLE_HTTPS !== 'true' &&
+    process.env.ENABLE_HTTPS === 'true' &&
     fs.existsSync(keyPath) &&
     fs.existsSync(certPath);
 
@@ -2599,7 +2649,6 @@ async function startServer() {
       )
       .listen(port, '0.0.0.0', () => {
         console.log(`RotaPeças server listening on https://localhost:${port}`);
-        console.log(`LAN HTTPS: https://192.168.29.103:${port}`);
       });
   } else {
     app.listen(port, '0.0.0.0', () => {

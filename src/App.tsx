@@ -76,14 +76,15 @@ export default function App() {
   );
   const [entryOrigin, setEntryOrigin] = useState<EntryOrigin>(initialUrl.origin);
   const [session, setSession] = useState<UserSession | null>(() => {
-    if (initialUrl.attendantPhone) {
-      const digits = normalizePhone(initialUrl.attendantPhone);
+    if (initialUrl.mode === 'attendant') {
+      const phone = initialUrl.attendantPhone || '(11) 99999-0001';
+      const digits = normalizePhone(phone);
       const uid = `uid_atendente_${digits}`;
       const attendantSession: UserSession = {
         id: uid,
         uid,
-        name: initialUrl.attendantPhone,
-        contact: initialUrl.attendantPhone,
+        name: initialUrl.attendantPhone || 'Marcos Oliveira',
+        contact: phone,
         profileType: 'attendant',
         isAnonymous: false,
         origin: 'direto',
@@ -219,8 +220,21 @@ export default function App() {
       onStartSession={handleStartSession}
       onLogout={handleLogout}
       onOpenAttendant={() => {
+        const attendantSession: UserSession = {
+          id: 'uid_atendente_11999990001',
+          uid: 'uid_atendente_11999990001',
+          name: 'Marcos Oliveira',
+          contact: '(11) 99999-0001',
+          profileType: 'attendant',
+          isAnonymous: false,
+          origin: 'direto',
+          branch: BRANCHES[0],
+          loggedInAt: new Date().toISOString(),
+        };
+        saveSession(attendantSession);
+        setSession(attendantSession);
         setViewMode('attendant');
-        window.history.replaceState(null, '', '#/atendente');
+        window.history.replaceState(null, '', '/atendente');
       }}
       onSimulateOriginLink={handleSimulateOriginLink}
     />

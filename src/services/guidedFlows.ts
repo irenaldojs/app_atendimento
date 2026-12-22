@@ -28,10 +28,26 @@ function message(
   };
 }
 
-function handoff(chat: ChatConversation, category: 'orcamento' | 'fechar_pedido' | 'cancelamento', text: string) {
+function handoff(
+  chat: ChatConversation,
+  category: 'orcamento' | 'fechar_pedido' | 'cancelamento',
+  text: string,
+  attendantSummary?: { authorName: string; text: string },
+  extra: Partial<SimulatedReplyResult> = {}
+) {
   return message(chat, text, 'human_handoff', undefined, {
     nextCategory: category,
     nextStatus: 'aguardando',
+    attendantMessage: attendantSummary
+      ? {
+          chatId: chat.id,
+          author: 'client',
+          authorName: attendantSummary.authorName,
+          text: attendantSummary.text,
+          visibility: 'attendant_only',
+        }
+      : undefined,
+    ...extra,
   });
 }
 
@@ -67,8 +83,38 @@ function recentOrders(orders: OrderRecord[], now = Date.now()) {
   }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+function formatBRL(value: number): string {
+  return value.toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+}
+
 function pendingQuotes(chat: ChatConversation) {
-  return chat.messages.filter((m) => m.quote && m.quote.status !== 'recusado' && m.quote.status !== 'alteracao');
+  return chat.messages.filter((m) => m.quote && m.quote.status !== 'recusado');
+}
+
+function recentSavedQuotes(chat: ChatConversation) {
+  return pendingQuotes(chat).slice(-3).reverse();
+}
+
+function formatQuoteOptionLabel(
+  chat: ChatConversation,
+  msg: ChatConversation['messages'][number]
+): string {
+  const quote = msg.quote!;
+  const total = quote.items.reduce(
+    (sum, item) => sum + item.qty * item.unitPrice,
+    0
+  );
+  const rawCar =
+    quote.vehicleLabel?.trim() ||
+    (chat.vehicleLabel && chat.vehicleLabel !== 'Sem veículo'
+      ? chat.vehicleLabel.trim()
+      : '');
+  return rawCar
+    ? `${quote.quoteNumber} · ${formatBRL(total)} · ${rawCar}`
+    : `${quote.quoteNumber} · ${formatBRL(total)}`;
 }
 
 export function guidedRoute(
@@ -82,15 +128,37 @@ export function guidedRoute(
     ], { nextCategory: 'orcamento', nextTitle: 'Novo orçamento', nextSelection: '' });
   }
   if (route === 'efetuar_pedido') {
-    const quotes = pendingQuotes(chat);
-    return message(chat, quotes.length
-      ? 'Escolha um orçamento salvo para efetuar o pedido, editar ou informar o pedido por texto.'
-      : 'Não há orçamentos salvos nesta conversa. Você pode informar seu pedido por texto ou solicitar um novo orçamento.',
-    'order_choice', [
-      ...quotes.map((m) => reply('quote-' + m.id, 'Orçamento ' + m.quote!.quoteNumber, 'quote:' + m.id)),
-      reply('order-manual', 'Efetuar pedido por texto', 'order-manual'),
-      { id: 'order-new-quote', label: 'Novo orçamento', value: 'Novo orçamento' },
-    ], { nextCategory: 'fechar_pedido', nextSelection: '' });
+    const quotes = recentSavedQuotes(chat);
+    if (quotes.length > 0) {
+      return message(
+        chat,
+        'Encontrei seus últimos orçamentos salvos. Selecione um para abrir e confirmar o pedido ou pedir alteração:',
+        'order_choice',
+        [
+          ...quotes.map((m) => ({
+            id: 'quote-' + m.id,
+            label: formatQuoteOptionLabel(chat, m),
+            value: '__OPEN_QUOTE__:' + m.id,
+          })),
+          { id: 'order-new-quote', label: 'Fazer novo orçamento', value: 'Novo orçamento' },
+        ],
+        { nextCategory: 'fechar_pedido', nextSelection: '' }
+      );
+    }
+
+    return message(
+      chat,
+      'Antes de pedir precisamos fazer o orçamento. Escreva a lista do que você quer:',
+      'quote_parts',
+      undefined,
+      {
+        nextCategory: 'orcamento',
+        nextTitle: 'Orçamento urgente (Pedido)',
+        nextSelection: 'urgent_from_order',
+        nextPriority: 'alta',
+        nextPriorityReason: 'Urgência · Cliente quer efetuar pedido sem orçamento',
+      }
+    );
   }
   if (route === 'status_pedido') {
     return statusMenu(chat, recentOrders(orders));
@@ -119,7 +187,11 @@ function statusMenu(chat: ChatConversation, orders: OrderRecord[]): SimulatedRep
 }
 
 export function guidedReply(
-  chat: ChatConversation, input: string, vehicles: Vehicle[], orders: OrderRecord[]
+  chat: ChatConversation,
+  input: string,
+  vehicles: Vehicle[],
+  orders: OrderRecord[],
+  senderLabel = 'Cliente'
 ): SimulatedReplyResult | undefined {
   const command = input.startsWith(FLOW) ? input.slice(FLOW.length) : '';
   const stage = chat.botStage;
@@ -148,7 +220,34 @@ export function guidedReply(
     });
   }
   if (stage === 'quote_parts') {
-    return handoff(chat, 'orcamento', 'Lista recebida. Aguarde, um atendente irá responder com o orçamento.');
+    const isUrgentFromOrder = chat.flowSelection === 'urgent_from_order';
+    const vehicleInfo =
+      chat.vehicleLabel && chat.vehicleLabel !== 'Sem veículo'
+        ? chat.vehicleLabel.trim()
+        : 'Não informado';
+    const summaryText = [
+      isUrgentFromOrder
+        ? '[URGÊNCIA · QUER PEDIR] Solicitação de orçamento'
+        : 'Solicitação de orçamento',
+      `Veículo: ${vehicleInfo}`,
+      `Peças solicitadas:\n${input.trim()}`,
+    ].join('\n');
+    return handoff(
+      chat,
+      'orcamento',
+      isUrgentFromOrder
+        ? 'Lista recebida! Encaminhei seu orçamento com urgência para o vendedor responder.'
+        : 'Lista recebida. Aguarde, um atendente irá responder com o orçamento.',
+      { authorName: senderLabel, text: summaryText },
+      isUrgentFromOrder
+        ? {
+            nextPriority: 'alta',
+            nextPriorityReason: 'Urgência · Cliente quer efetuar pedido sem orçamento',
+            nextTitle: 'Orçamento urgente (Pedido)',
+            nextSelection: '',
+          }
+        : { nextSelection: '' }
+    );
   }
   if (stage === 'order_choice') {
     if (command.startsWith('quote:')) {
@@ -160,7 +259,15 @@ export function guidedReply(
       ], { nextCategory: 'fechar_pedido', nextSelection: id });
     }
     if (command === 'order-manual') return message(chat, 'Descreva por texto o pedido que deseja efetuar, com peças e quantidades.', 'order_manual');
-    return handoff(chat, 'fechar_pedido', 'Pedido recebido. Aguarde o retorno do atendente para confirmar os detalhes.');
+    return handoff(
+      chat,
+      'fechar_pedido',
+      'Pedido recebido. Aguarde o retorno do atendente para confirmar os detalhes.',
+      {
+        authorName: senderLabel,
+        text: `Solicitação de pedido\n${input.trim()}`,
+      }
+    );
   }
   if (stage === 'order_quote_action') {
     if (command === 'edit') {
@@ -173,7 +280,18 @@ export function guidedReply(
     ]);
   }
   if (stage === 'order_manual') {
-    return handoff(chat, 'fechar_pedido', 'Solicitação recebida. Aguarde o atendente confirmar seu pedido ou as alterações.');
+    const quote = chat.flowSelection
+      ? pendingQuotes(chat).find((m) => m.id === chat.flowSelection)?.quote
+      : undefined;
+    const summaryText = quote
+      ? `Alteração no orçamento ${quote.quoteNumber}\n${input.trim()}`
+      : `Pedido solicitado pelo cliente\n${input.trim()}`;
+    return handoff(
+      chat,
+      'fechar_pedido',
+      'Solicitação recebida. Aguarde o atendente confirmar seu pedido ou as alterações.',
+      { authorName: senderLabel, text: summaryText }
+    );
   }
   if (stage === 'status_choice') {
     if (command === 'status-date') return message(chat, 'Informe a data do pedido no formato DD/MM/AAAA.', 'status_date');
@@ -193,16 +311,43 @@ export function guidedReply(
       'status_choice', [...orderOptions(found, 'status:'), reply('status-date', 'Buscar histórico por data', 'status-date')], { nextCategory: 'pedido' });
   }
   if (stage === 'return_choice') {
-    if (command === 'seller') return handoff(chat, 'cancelamento', 'Solicitação encaminhada. Aguarde o retorno do vendedor.');
+    if (command === 'seller') {
+      return handoff(
+        chat,
+        'cancelamento',
+        'Solicitação encaminhada. Aguarde o retorno do vendedor.',
+        {
+          authorName: senderLabel,
+          text: 'Cancelamento / Devolução\nCliente solicitou atendimento direto com o vendedor.',
+        }
+      );
+    }
     const order = command.startsWith('return:') ? orders.find((o) => o.orderCode === command.slice(7) && o.stage !== 'cancelado') : undefined;
     if (!order) return guidedRoute('cancelar_pedido', chat, vehicles, orders);
     return message(chat, 'No pedido ' + order.orderCode + ', quais itens deseja cancelar ou devolver? Informe também as quantidades.', 'return_items', undefined, {
       nextCategory: 'cancelamento', nextSelection: order.orderCode,
     });
   }
-  if (stage === 'return_items') return message(chat, 'Informe o motivo do cancelamento ou da devolução.', 'return_reason', undefined, { nextSelection: chat.flowSelection });
+  if (stage === 'return_items') {
+    const orderCode = (chat.flowSelection || '').split('||')[0];
+    return message(chat, 'Informe o motivo do cancelamento ou da devolução.', 'return_reason', undefined, {
+      nextSelection: `${orderCode}||${input.trim()}`,
+    });
+  }
   if (stage === 'return_reason') {
-    return handoff(chat, 'cancelamento', 'Solicitação do pedido ' + (chat.flowSelection || '') + ' encaminhada para análise. Aguarde o retorno do vendedor.');
+    const [orderCode, itemsText] = (chat.flowSelection || '').split('||');
+    const lines = [
+      'Solicitação de cancelamento / devolução',
+      orderCode ? `Pedido: ${orderCode}` : '',
+      itemsText ? `Itens: ${itemsText}` : '',
+      `Motivo: ${input.trim()}`,
+    ].filter(Boolean);
+    return handoff(
+      chat,
+      'cancelamento',
+      'Solicitação do pedido ' + (orderCode || '') + ' encaminhada para análise. Aguarde o retorno do vendedor.',
+      { authorName: senderLabel, text: lines.join('\n') }
+    );
   }
   return undefined;
 }

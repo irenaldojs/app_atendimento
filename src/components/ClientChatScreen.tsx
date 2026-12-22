@@ -4,18 +4,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Ban,
+  Bot,
   Camera,
   CarFront,
+  Check,
   CheckCheck,
   FileSpreadsheet,
+  FileText,
   Headset,
-  HelpCircle,
-  LayoutGrid,
   LogIn,
   LogOut,
   MapPin,
+  MessageSquare,
   Mic,
+  Package,
   Paperclip,
+  PencilLine,
   Phone,
   Plus,
   Send,
@@ -45,6 +49,7 @@ import {
   createOrder,
   findOrderCardMessageId,
   fetchOrders,
+  STAGE_LABEL_MAP,
   transitionOrder,
 } from '../services/ordersApi';
 import {
@@ -54,17 +59,22 @@ import {
   normalizePhone,
 } from '../services/storage';
 import {
+  ChatCategory,
   ChatConversation,
   ChatMessage,
   EntryOrigin,
   OrderRecord,
+  OrderStage,
+  PaymentMethod,
   QuoteCardData,
+  QuoteItem,
   UserSession,
   Vehicle,
 } from '../types/chat';
 import { compressImageToMax1MB } from '../services/imageOptimization';
 import { MAX_IMAGE_BYTES } from '../shared/mediaLimits';
 import { ClientLoginModal } from './ClientLoginModal';
+import { ClientOrdersView, OrderContextActionType } from './ClientOrdersView';
 import { OrderChatCard } from './OrderChatCard';
 import { PaymentCard } from './PaymentCard';
 import { QuoteCard } from './QuoteCard';
@@ -159,10 +169,12 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const [phoneInput, setPhoneInput] = useState('');
   const [phoneError, setPhoneError] = useState('');
 
-  // Login modal, Route menu & Garage drawer
+  // Login modal, View toggle & Garage drawer
   const [showLoginModal, setShowLoginModal] = useState(false);
-  const [showRouteMenu, setShowRouteMenu] = useState(false);
   const [showGarageDrawer, setShowGarageDrawer] = useState(false);
+  const [clientView, setClientView] = useState<'chat' | 'orders'>('chat');
+  const [attachedOrderContext, setAttachedOrderContext] =
+    useState<OrderRecord | null>(null);
   const [newPlate, setNewPlate] = useState('');
   const [newBrand, setNewBrand] = useState('');
   const [newModel, setNewModel] = useState('');
@@ -173,9 +185,13 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [showBrowserCamera, setShowBrowserCamera] = useState(false);
   const [reopeningQuote, setReopeningQuote] = useState(false);
+  const [reviewQuoteMsgId, setReviewQuoteMsgId] = useState<string | null>(null);
+  const [showQuoteAlterInput, setShowQuoteAlterInput] = useState(false);
+  const [quoteAlterText, setQuoteAlterText] = useState('');
+  const [submittingQuoteAlter, setSubmittingQuoteAlter] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const routeMenuRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -187,27 +203,6 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   activeChatIdRef.current = activeChat?.id ?? null;
 
   const typingAuthor = botTypingAuthor || remoteTypingAuthor;
-
-  useEffect(() => {
-    if (!showRouteMenu) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (
-        routeMenuRef.current &&
-        !routeMenuRef.current.contains(e.target as Node)
-      ) {
-        setShowRouteMenu(false);
-      }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowRouteMenu(false);
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKey);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKey);
-    };
-  }, [showRouteMenu]);
 
   const getOrdersForChat = (
     allOrders: OrderRecord[],
@@ -265,6 +260,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       setVehicles([]);
       setOrders([]);
       setRemoteTypingAuthor(null);
+      setClientView('chat');
+      setAttachedOrderContext(null);
       return;
     }
 
@@ -291,6 +288,10 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         ) {
           const now = new Date().toISOString();
           const amount = chat.approvedQuoteTotal || 412.9;
+          const canUseBilled = Boolean(
+            (session.profileType === 'b2b' && session.billedOrdersEnabled) ||
+              chat.billedOrdersEnabled
+          );
           const nextBotMsg: ChatMessage = {
             id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             chatId: chat.id,
@@ -302,6 +303,9 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               { id: 'qr-pay-pix', label: 'Pix', value: 'Pix' },
               { id: 'qr-pay-cred', label: 'Cartão de crédito', value: 'Cartão de crédito' },
               { id: 'qr-pay-cash', label: 'Dinheiro', value: 'Dinheiro' },
+              ...(canUseBilled
+                ? [{ id: 'qr-pay-billed', label: 'Faturado (Empresa)', value: 'Faturado' }]
+                : []),
             ],
           };
           const res = await appendChatMessage(chat.id, nextBotMsg, {
@@ -413,6 +417,23 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     const senderLabel = session.isAnonymous
       ? formatPhoneDisplay(session.contact)
       : session.name;
+    const normalized = clean.toLowerCase();
+    const isExplicitRoute = EXPLICIT_ROUTE_KEYWORDS.has(normalized);
+    const isInfoFaqClick =
+      targetChat.botStage === 'info_topic' &&
+      (normalized.includes('horário') ||
+        normalized.includes('horario') ||
+        normalized.includes('endereço') ||
+        normalized.includes('pagamento') ||
+        normalized.includes('garantia') ||
+        normalized.includes('troca') ||
+        normalized === 'falar com atendente');
+    const isTriageInput =
+      isExplicitRoute ||
+      Boolean(command?.startsWith('__FLOW__:')) ||
+      isInfoFaqClick ||
+      (targetChat.botStage !== 'human_handoff' &&
+        targetChat.botStage !== 'info_topic');
 
     const clientMsg: ChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -423,6 +444,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       attachmentLabel,
       audioUrl,
       imageUrl,
+      visibility: isTriageInput ? 'client_only' : 'all',
       timestamp: now,
     };
 
@@ -461,8 +483,6 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     // If the conversation is already handed off to a REAL attendant and the user
     // sent a regular message (not an explicit route switch), do NOT trigger the bot —
     // let the attendant respond directly from the Attendant session!
-    const normalized = clean.toLowerCase();
-    const isExplicitRoute = EXPLICIT_ROUTE_KEYWORDS.has(normalized);
     if (targetChat.botStage === 'human_handoff' && !isExplicitRoute) {
       return;
     }
@@ -497,6 +517,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
           status: reply.nextStatus ?? targetChat.status,
           botStage: reply.nextStage,
           title: reply.nextTitle ?? targetChat.title,
+          priority: reply.nextPriority ?? targetChat.priority,
+          priorityReason: reply.nextPriorityReason ?? targetChat.priorityReason,
         });
         setActiveChat(queued);
       } catch {
@@ -521,6 +543,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         category: reply.nextCategory ?? targetChat.category,
         status: reply.nextStatus ?? targetChat.status,
         botStage: reply.nextStage,
+        priority: reply.nextPriority ?? targetChat.priority,
+        priorityReason: reply.nextPriorityReason ?? targetChat.priorityReason,
         vehicleId: selectedVehicleId ?? targetChat.vehicleId,
         flowSelection: reply.nextSelection ?? targetChat.flowSelection,
         vehicleLabel: reply.nextVehicleLabel ?? targetChat.vehicleLabel,
@@ -540,6 +564,18 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       };
 
       try {
+        if (reply.attendantMessage) {
+          const attendantSummaryMsg: ChatMessage = {
+            ...reply.attendantMessage,
+            id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-att`,
+            attachmentLabel: reply.attendantMessage.attachmentLabel ?? attachmentLabel,
+            audioUrl: reply.attendantMessage.audioUrl ?? audioUrl,
+            imageUrl: reply.attendantMessage.imageUrl ?? imageUrl,
+            visibility: 'attendant_only',
+            timestamp: replyNow,
+          };
+          await appendChatMessage(targetChat.id, attendantSummaryMsg, undefined, true);
+        }
         const savedBot = await appendChatMessage(
           targetChat.id,
           botMsg,
@@ -555,6 +591,20 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       if (reply.nextOrderCode && reply.nextPaymentMethod) {
         const orderCode = reply.nextOrderCode;
         const payMethod = reply.nextPaymentMethod;
+        const matchedQuote = [...targetChat.messages]
+          .reverse()
+          .find(
+            (m) =>
+              m.quote &&
+              (!chatPatch.approvedQuoteNumber ||
+                m.quote.quoteNumber.toLowerCase() ===
+                  chatPatch.approvedQuoteNumber.toLowerCase())
+          )?.quote;
+        const fallbackQuote = [...targetChat.messages]
+          .reverse()
+          .find((m) => Boolean(m.quote))?.quote;
+        const sourceQuote = matchedQuote ?? fallbackQuote;
+
         try {
           const { order } = await createOrder({
             orderCode,
@@ -565,7 +615,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               chatPatch.deliveryAddress ||
               session.address ||
               targetChat.branch,
-            quoteNumber: chatPatch.approvedQuoteNumber,
+            quoteNumber: chatPatch.approvedQuoteNumber ?? sourceQuote?.quoteNumber,
+            items: sourceQuote?.items,
             amount: chatPatch.approvedQuoteTotal || 412.9,
             paymentMethod: payMethod,
             paymentStatus: 'pendente',
@@ -575,6 +626,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
             note:
               payMethod === 'dinheiro'
                 ? 'Pedido fechado em Dinheiro. Aguardando separação, conferência e pendências antes do despacho.'
+                : payMethod === 'faturado'
+                ? 'Pedido fechado como Faturado (Empresa). Aguardando separação, conferência e pendências antes do despacho.'
                 : `Pedido fechado (${payMethod === 'pix' ? 'Pix' : 'Crédito'}). Aguardando separação, conferência e verificação de pendências antes de liberar o pagamento.`,
           });
           if (order) {
@@ -643,17 +696,9 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   };
 
   const handleSwitchRoute = async (route: ClientRoute) => {
-    setShowRouteMenu(false);
+    setClientView('chat');
+    setAttachedOrderContext(null);
     if (!session || !activeChat) return;
-
-    const isClosedReopenable =
-      (activeChat.status === 'resolvido' || activeChat.status === 'fechado') &&
-      !activeChat.isLocked;
-    const hasExistingQuote = activeChat.messages.some((m) => Boolean(m.quote));
-    if (isClosedReopenable && route === 'efetuar_pedido' && hasExistingQuote) {
-      await handleReopenClosedQuote();
-      return;
-    }
 
     const now = new Date().toISOString();
     const senderLabel = session.isAnonymous
@@ -666,6 +711,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       author: 'client',
       authorName: senderLabel,
       text: ROUTE_LABELS[route],
+      visibility: 'client_only',
       timestamp: now,
     };
 
@@ -693,6 +739,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         botStage: reply.nextStage,
         title: reply.nextTitle ?? activeChat.title,
         flowSelection: reply.nextSelection ?? activeChat.flowSelection,
+        priority: reply.nextPriority ?? activeChat.priority,
+        priorityReason: reply.nextPriorityReason ?? activeChat.priorityReason,
       };
       if (!reply.botMessage) {
         const queued = await patchChat(activeChat.id, patch);
@@ -705,6 +753,9 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         };
         const savedBot = await appendChatMessage(savedClient.chat.id, botMsg, patch);
         setActiveChat(savedBot.chat);
+        if (reply.nextStage === 'quote_parts') {
+          window.setTimeout(() => composerRef.current?.focus(), 80);
+        }
       }
     } catch {
       setMediaNotice('Não foi possível atualizar o atendimento. Tente novamente.');
@@ -727,21 +778,281 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     }
   };
 
+  const sendOrderContextMessageToAttendant = async (
+    order: OrderRecord,
+    bodyText: string,
+    category: ChatCategory = 'pedido'
+  ) => {
+    if (!session || !activeChat) return;
+    const now = new Date().toISOString();
+    const senderLabel = session.isAnonymous
+      ? formatPhoneDisplay(session.contact)
+      : session.name;
+
+    const header = `[Contexto · Pedido ${order.orderCode} · Etapa: ${STAGE_LABEL_MAP[order.stage]} · ${formatBRL(order.amount)}]`;
+    const fullText = `${header}\n${bodyText.trim()}`;
+
+    const clientMsg: ChatMessage = {
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      chatId: activeChat.id,
+      author: 'client',
+      authorName: senderLabel,
+      text: fullText,
+      timestamp: now,
+    };
+
+    const optimisticChat: ChatConversation = {
+      ...activeChat,
+      updatedAt: now,
+      orderCode: order.orderCode,
+      linkedOrderCode: order.orderCode,
+      orderStage: order.stage,
+      category,
+      botStage: 'human_handoff',
+      messages: [...activeChat.messages, clientMsg],
+    };
+    setActiveChat(optimisticChat);
+    void sendTypingStatus(activeChat.id, null);
+
+    try {
+      const saved = await appendChatMessage(
+        activeChat.id,
+        clientMsg,
+        {
+          orderCode: order.orderCode,
+          linkedOrderCode: order.orderCode,
+          orderStage: order.stage,
+          category,
+          botStage: 'human_handoff',
+        },
+        true
+      );
+      setActiveChat(saved.chat);
+    } catch {
+      setMediaNotice(
+        'Não foi possível enviar o contexto do pedido agora. Tente novamente.'
+      );
+    }
+  };
+
+  const handleAttachOrderToChat = (
+    order: OrderRecord,
+    action: OrderContextActionType,
+    category?: ChatCategory
+  ) => {
+    if (action === 'compose') {
+      setAttachedOrderContext(order);
+      setClientView('chat');
+      window.setTimeout(() => {
+        composerRef.current?.focus();
+      }, 80);
+      return;
+    }
+
+    const intentMap: Record<Exclude<OrderContextActionType, 'compose'>, string> = {
+      duvida: `Olá! Gostaria de tirar uma dúvida sobre o pedido ${order.orderCode}.`,
+      entrega: `Olá! Quero acompanhar o prazo e a entrega do pedido ${order.orderCode}${order.deliveryAddress ? ` (endereço: ${order.deliveryAddress})` : ''}.`,
+      cancelar: `Olá! Preciso solicitar alteração ou cancelamento do pedido ${order.orderCode}.`,
+      garantia: `Olá! Preciso de atendimento sobre garantia ou troca de peça do pedido ${order.orderCode}.`,
+    };
+
+    setAttachedOrderContext(null);
+    setClientView('chat');
+    void sendOrderContextMessageToAttendant(
+      order,
+      intentMap[action],
+      category ?? 'pedido'
+    );
+  };
+
+  const handleCreateSampleOrder = async () => {
+    if (!session || !activeChat) return;
+    const isBilledCompany = Boolean(
+      (session.profileType === 'b2b' && session.billedOrdersEnabled) ||
+        activeChat.billedOrdersEnabled
+    );
+    const sampleTemplates: Array<{
+      stage: OrderStage;
+      amount: number;
+      paymentMethod: PaymentMethod;
+      paymentStatus: 'pendente' | 'aguardando' | 'pago';
+      quoteNumber: string;
+      items: QuoteItem[];
+      note: string;
+    }> = [
+      {
+        stage: 'separar',
+        amount: 412.9,
+        paymentMethod: isBilledCompany ? 'faturado' : 'pix',
+        paymentStatus: isBilledCompany ? 'pago' : 'aguardando',
+        quoteNumber: 'ORC-2041',
+        items: [
+          {
+            code: 'PD-1420',
+            description: 'Pastilha de Freio Dianteira Cerâmica',
+            brand: 'Cobreq',
+            qty: 1,
+            unitPrice: 189.9,
+          },
+          {
+            code: 'BD-5520',
+            description: 'Jogo de Discos de Freio Ventilados',
+            brand: 'Fremax',
+            qty: 1,
+            unitPrice: 223.0,
+          },
+        ],
+        note: isBilledCompany
+          ? 'Pedido teste Faturado (Empresa) registrado para validar detalhes e contexto no chat.'
+          : 'Pedido teste registrado pelo cliente para validar a lista e o envio de contexto no chat.',
+      },
+      {
+        stage: 'rota',
+        amount: 689.5,
+        paymentMethod: 'credito',
+        paymentStatus: 'pago',
+        quoteNumber: 'ORC-2042',
+        items: [
+          {
+            code: 'HG-31180',
+            description: 'Amortecedor Dianteiro Pressurizado',
+            brand: 'Nakata',
+            qty: 2,
+            unitPrice: 289.0,
+          },
+          {
+            code: 'KB-402',
+            description: 'Kit Batente e Coifa Dianteira',
+            brand: 'Axios',
+            qty: 1,
+            unitPrice: 111.5,
+          },
+        ],
+        note: 'Pedido teste já em rota de entrega com motorista da filial.',
+      },
+      {
+        stage: 'entregue',
+        amount: 245.0,
+        paymentMethod: 'pix',
+        paymentStatus: 'pago',
+        quoteNumber: 'ORC-2038',
+        items: [
+          {
+            code: 'OL-5W30',
+            description: 'Óleo Sintético 5W30 SN 1L',
+            brand: 'Mobil',
+            qty: 4,
+            unitPrice: 46.5,
+          },
+          {
+            code: 'PSL-145',
+            description: 'Filtro de Óleo Blindado',
+            brand: 'Tecfil',
+            qty: 1,
+            unitPrice: 29.0,
+          },
+          {
+            code: 'ARL-8834',
+            description: 'Filtro de Ar do Motor',
+            brand: 'Tecfil',
+            qty: 1,
+            unitPrice: 30.0,
+          },
+        ],
+        note: 'Pedido teste concluído e entregue ao cliente.',
+      },
+      {
+        stage: 'conferencia',
+        amount: 538.4,
+        paymentMethod: isBilledCompany ? 'faturado' : 'dinheiro',
+        paymentStatus: 'pendente',
+        quoteNumber: 'ORC-2045',
+        items: [
+          {
+            code: 'KTB-789',
+            description: 'Kit Correia Dentada + Tensor',
+            brand: 'Dayco',
+            qty: 1,
+            unitPrice: 348.9,
+          },
+          {
+            code: 'UB-0642',
+            description: "Bomba d'Água com Junta",
+            brand: 'Urba',
+            qty: 1,
+            unitPrice: 189.5,
+          },
+        ],
+        note: 'Pedido teste em conferência de código e quantidade no balcão.',
+      },
+    ];
+    const currentCustomerOrders = getCustomerOrders(orders, activeChat);
+    const tpl = sampleTemplates[currentCustomerOrders.length % sampleTemplates.length];
+    const code = `#PDV-${Math.floor(1000 + Math.random() * 8999)}`;
+    const customerName = session.isAnonymous
+      ? formatPhoneDisplay(session.contact)
+      : session.name;
+    const deliveryAddress =
+      session.address ||
+      activeChat.deliveryAddress ||
+      activeChat.customerAddress ||
+      'Av. das Nações Unidas, 1420 · São Paulo/SP';
+
+    try {
+      const { order } = await createOrder({
+        orderCode: code,
+        chatId: activeChat.id,
+        customerName,
+        customerPhone: activeChat.customerPhone || session.contact,
+        deliveryAddress,
+        quoteNumber: tpl.quoteNumber,
+        items: tpl.items,
+        amount: tpl.amount,
+        paymentMethod: tpl.paymentMethod,
+        paymentStatus: tpl.paymentStatus,
+        stage: tpl.stage,
+        operator: 'Protótipo RotaPeças',
+        note: tpl.note,
+        source: 'cliente_chat',
+      });
+      if (order) {
+        setOrders((prev) => [
+          order,
+          ...prev.filter((o) => o.orderCode !== order.orderCode),
+        ]);
+      }
+      await refreshFromServer();
+    } catch {
+      setMediaNotice('Não foi possível criar o pedido teste agora.');
+    }
+  };
+
+  const dispatchComposerText = (rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean) return;
+    setDraftText('');
+    if (attachedOrderContext) {
+      const targetOrder =
+        orders.find((o) => o.orderCode === attachedOrderContext.orderCode) ??
+        attachedOrderContext;
+      setAttachedOrderContext(null);
+      void sendOrderContextMessageToAttendant(targetOrder, clean, 'pedido');
+      return;
+    }
+    void sendMessage(clean);
+  };
+
   const handleComposerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!draftText.trim()) return;
-    const text = draftText;
-    setDraftText('');
-    void sendMessage(text);
+    dispatchComposerText(draftText);
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!draftText.trim()) return;
-      const text = draftText;
-      setDraftText('');
-      void sendMessage(text);
+      dispatchComposerText(draftText);
     }
   };
 
@@ -1019,6 +1330,61 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     }
   };
 
+  const handleSubmitQuoteAlteration = async (
+    messageId: string,
+    alterationText: string
+  ) => {
+    if (!activeChat || !session || submittingQuoteAlter) return;
+    const clean = alterationText.trim();
+    if (!clean) return;
+    const targetMsg = activeChat.messages.find((m) => m.id === messageId);
+    const quote = targetMsg?.quote;
+    if (!quote) return;
+
+    setSubmittingQuoteAlter(true);
+    try {
+      const senderLabel = session.isAnonymous
+        ? formatPhoneDisplay(session.contact)
+        : session.name;
+      const now = new Date().toISOString();
+      const updatedQuote: QuoteCardData = { ...quote, status: 'alteracao' };
+      const patch: Partial<ChatConversation> = {
+        category: 'fechar_pedido',
+        status: 'em_atendimento',
+        priority: 'alta',
+        priorityReason: `Alteração de orçamento para pedido (${quote.quoteNumber})`,
+        botStage: 'human_handoff',
+      };
+
+      await patchChatMessage(
+        activeChat.id,
+        messageId,
+        { quote: updatedQuote },
+        patch
+      );
+
+      const clientMsg: ChatMessage = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        chatId: activeChat.id,
+        author: 'client',
+        authorName: senderLabel,
+        text: `Solicitação de alteração no orçamento ${quote.quoteNumber}:\n${clean}`,
+        visibility: 'all',
+        timestamp: now,
+      };
+
+      const saved = await appendChatMessage(activeChat.id, clientMsg, patch, true);
+      setActiveChat(saved.chat);
+      setReviewQuoteMsgId(null);
+      setShowQuoteAlterInput(false);
+      setQuoteAlterText('');
+    } catch {
+      setMediaNotice('Não foi possível enviar a alteração do orçamento. Tente novamente.');
+    } finally {
+      setSubmittingQuoteAlter(false);
+    }
+  };
+
   const handleConfirmPayment = async (
     messageId: string,
     details: { installments?: number; transactionId: string }
@@ -1135,6 +1501,14 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
   const isIdentifiedUser = Boolean(session && !session.isAnonymous);
   const chatOrders = activeChat ? getOrdersForChat(orders, activeChat) : [];
+  const customerOrders = activeChat ? getCustomerOrders(orders, activeChat) : [];
+  const activeOrdersCount = customerOrders.filter(
+    (o) => o.stage !== 'entregue' && o.stage !== 'cancelado'
+  ).length;
+  const liveAttachedOrder = attachedOrderContext
+    ? orders.find((o) => o.orderCode === attachedOrderContext.orderCode) ??
+      attachedOrderContext
+    : null;
   const latestQuoteInChat = activeChat
     ? [...activeChat.messages].reverse().find((m) => Boolean(m.quote))?.quote
     : undefined;
@@ -1144,12 +1518,16 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       !activeChat.isLocked
   );
 
+  const clientVisibleMessages = activeChat
+    ? activeChat.messages.filter((m) => m.visibility !== 'attendant_only')
+    : [];
+
   const orderCardsByMessageId = new Map<string, OrderRecord[]>();
   const unattachedOrders: OrderRecord[] = [];
 
   if (activeChat && chatOrders.length > 0) {
     for (const ord of chatOrders) {
-      const anchorMsgId = findOrderCardMessageId(activeChat.messages, ord.orderCode);
+      const anchorMsgId = findOrderCardMessageId(clientVisibleMessages, ord.orderCode);
       if (anchorMsgId) {
         const list = orderCardsByMessageId.get(anchorMsgId) ?? [];
         list.push(ord);
@@ -1189,89 +1567,44 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {session && activeChat && (
-            <div className="relative shrink-0" ref={routeMenuRef}>
-              <button
-                type="button"
-                onClick={() => setShowRouteMenu((v) => !v)}
-                aria-expanded={showRouteMenu}
-                aria-haspopup="menu"
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors min-h-[40px] cursor-pointer whitespace-nowrap ${
-                  showRouteMenu
-                    ? 'bg-slate-900 border-slate-900 text-white'
-                    : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Opções</span>
-              </button>
-
-              {showRouteMenu && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-2 w-64 bg-white border border-slate-200 rounded-xl shadow-xl z-40 py-1.5 overflow-hidden"
-                >
-                  <div className="px-3.5 py-2 border-b border-slate-100">
-                    <div className="text-[11px] font-semibold text-slate-900">
-                      Trocar fluxo de atendimento
-                    </div>
-                    <div className="text-[10px] text-slate-500">
-                      Seus pedidos abertos ({chatOrders.length}) continuam salvos
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleSwitchRoute('novo_orcamento')}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-amber-50 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Novo orçamento</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleSwitchRoute('efetuar_pedido')}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-emerald-50 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <ShoppingBag className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Efetuar pedido</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleSwitchRoute('status_pedido')}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-sky-50 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Truck className="w-4 h-4 text-sky-600 shrink-0" />
-                    <span className="flex-1">Status do pedido</span>
-                    {chatOrders.length > 0 && (
-                      <span className="font-mono text-[10px] font-bold text-sky-700 tabular-nums">
-                        {chatOrders.length}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleSwitchRoute('cancelar_pedido')}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 hover:bg-rose-50 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Ban className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>Cancelar/Devolução</span>
-                  </button>
-                  <div className="my-1 border-t border-slate-100" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleSwitchRoute('duvidas')}
-                    className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-violet-50 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <HelpCircle className="w-4 h-4 text-violet-600 shrink-0" />
-                    <span>Dúvidas</span>
-                  </button>
-                </div>
+            <button
+              type="button"
+              onClick={() =>
+                setClientView((prev) => (prev === 'orders' ? 'chat' : 'orders'))
+              }
+              aria-label={
+                clientView === 'orders'
+                  ? 'Voltar ao chat'
+                  : 'Abrir meus pedidos'
+              }
+              title={
+                clientView === 'orders'
+                  ? 'Voltar ao chat'
+                  : 'Ver lista de pedidos'
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors min-h-[40px] cursor-pointer whitespace-nowrap shrink-0 ${
+                clientView === 'orders'
+                  ? 'bg-slate-900 hover:bg-slate-800 border-slate-900 text-white'
+                  : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+              }`}
+            >
+              {clientView === 'orders' ? (
+                <>
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>Chat</span>
+                </>
+              ) : (
+                <>
+                  <Package className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pedidos</span>
+                  {activeOrdersCount > 0 && (
+                    <span className="font-mono text-[11px] font-bold text-amber-800 tabular-nums">
+                      {activeOrdersCount}
+                    </span>
+                  )}
+                </>
               )}
-            </div>
+            </button>
           )}
 
           {isIdentifiedUser && session ? (
@@ -1392,13 +1725,20 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               </form>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-                <span className="text-slate-500">Já possui cadastro?</span>
                 <button
                   type="button"
                   onClick={() => setShowLoginModal(true)}
                   className="font-semibold text-slate-900 hover:underline cursor-pointer"
                 >
                   Fazer login com nome e cidade
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenAttendant}
+                  className="inline-flex items-center gap-1 font-semibold text-amber-800 hover:underline cursor-pointer"
+                >
+                  <Headset className="w-3.5 h-3.5" />
+                  <span>Painel Atendente</span>
                 </button>
               </div>
 
@@ -1425,6 +1765,17 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               </div>
             </div>
           </div>
+        ) : clientView === 'orders' ? (
+          <ClientOrdersView
+            orders={customerOrders}
+            chatMessages={activeChat.messages}
+            onAttachOrderToChat={handleAttachOrderToChat}
+            onStartNewQuote={() => {
+              setClientView('chat');
+              void handleSwitchRoute('novo_orcamento');
+            }}
+            onCreateSampleOrder={handleCreateSampleOrder}
+          />
         ) : (
           <div className="w-full max-w-3xl flex-1 min-h-0 flex flex-col bg-white sm:border sm:border-slate-200 sm:rounded-2xl shadow-xs overflow-hidden">
             {/* Compact Chat Context Strip */}
@@ -1438,6 +1789,13 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                   {activeChat.assignedAttendant
                     ? ` · Atendente: ${activeChat.assignedAttendant}`
                     : ' · Pré-atendimento'}
+                  {((session.profileType === 'b2b' && session.billedOrdersEnabled) ||
+                    activeChat.billedOrdersEnabled) && (
+                    <span className="text-emerald-700 font-medium">
+                      {' '}
+                      · Faturado habilitado
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1464,21 +1822,23 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
             </div>
 
             {/* Scrollable Message History */}
-            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4 bg-slate-50/50">
-              {activeChat.messages.map((msg, idx) => {
-                const prevMsg = activeChat.messages[idx - 1];
+            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4 chat-wallpaper">
+              {clientVisibleMessages.map((msg, idx) => {
+                const prevMsg = clientVisibleMessages[idx - 1];
                 const showDayDivider =
                   !prevMsg ||
                   formatDayLabel(prevMsg.timestamp) !==
                     formatDayLabel(msg.timestamp);
                 const isClient = msg.author === 'client';
+                const isBot = msg.author === 'bot';
+                const isAttendant = msg.author === 'attendant';
                 const orderCardsForMsg = orderCardsByMessageId.get(msg.id) ?? [];
 
                 return (
                   <React.Fragment key={msg.id}>
                     {showDayDivider && (
                       <div className="flex items-center justify-center py-1.5">
-                        <span className="text-[11px] font-medium text-slate-500 px-3 py-1 bg-slate-200/70 rounded-md">
+                        <span className="text-[11px] font-semibold text-slate-800 px-3 py-1 bg-white/90 border border-slate-900/10 rounded-md shadow-xs">
                           {formatDayLabel(msg.timestamp)}
                         </span>
                       </div>
@@ -1489,10 +1849,26 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                         isClient ? 'items-end' : 'items-start'
                       }`}
                     >
-                      <div className="text-[11px] text-slate-500 mb-1 px-1 flex items-center gap-1.5">
-                        <span className="font-medium text-slate-600">
-                          {msg.authorName}
-                        </span>
+                      <div className="text-[11px] text-slate-700 mb-1 px-2 py-0.5 rounded-md bg-white/90 border border-slate-900/5 flex items-center gap-1.5 shadow-2xs">
+                        {isBot ? (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900">
+                            <span className="w-4 h-4 rounded-md bg-gradient-to-br from-sky-500 to-indigo-600 text-white inline-flex items-center justify-center shadow-2xs shrink-0">
+                              <Bot className="w-2.5 h-2.5" strokeWidth={2.4} />
+                            </span>
+                            <span>Bot</span>
+                          </span>
+                        ) : isAttendant ? (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+                            <span className="w-4 h-4 rounded-md bg-emerald-600 text-white inline-flex items-center justify-center shadow-2xs shrink-0">
+                              <Headset className="w-2.5 h-2.5" strokeWidth={2.4} />
+                            </span>
+                            <span>{msg.authorName}</span>
+                          </span>
+                        ) : (
+                          <span className="font-medium text-slate-900">
+                            {msg.authorName}
+                          </span>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">
                           {formatTime(msg.timestamp)}
@@ -1507,7 +1883,9 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                         } rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                           isClient
                             ? 'bg-slate-900 text-white rounded-br-sm'
-                            : 'bg-white border border-slate-200 text-slate-900 rounded-bl-sm shadow-xs'
+                            : isBot
+                              ? 'bg-white/95 border border-sky-200 text-slate-900 rounded-bl-sm shadow-xs'
+                              : 'bg-white border border-emerald-200/90 text-slate-900 rounded-bl-sm shadow-xs'
                         }`}
                       >
                         {msg.attachmentLabel && !msg.audioUrl && !msg.imageUrl && (
@@ -1583,7 +1961,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
                       {msg.quickReplies &&
                         msg.quickReplies.length > 0 &&
-                        idx === activeChat.messages.length - 1 &&
+                        idx === clientVisibleMessages.length - 1 &&
                         !typingAuthor && (
                           <div className="mt-2.5 flex flex-wrap gap-2 max-w-[90%]">
                             {msg.quickReplies.map((qr) => (
@@ -1597,6 +1975,15 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                                   }
                                   if (qr.value === '__RESUME_CLOSED_QUOTE__') {
                                     void handleReopenClosedQuote();
+                                    return;
+                                  }
+                                  if (qr.value.startsWith('__OPEN_QUOTE__:')) {
+                                    const qMsgId = qr.value.slice(
+                                      '__OPEN_QUOTE__:'.length
+                                    );
+                                    setShowQuoteAlterInput(false);
+                                    setQuoteAlterText('');
+                                    setReviewQuoteMsgId(qMsgId);
                                     return;
                                   }
                                   if (qr.value.startsWith('__APPROVE_QUOTE__:')) {
@@ -1626,10 +2013,34 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
               {typingAuthor && (
                 <div className="flex flex-col items-start" aria-live="polite">
-                  <div className="text-[11px] text-slate-500 mb-1 px-1">
-                    {typingAuthor} está digitando
+                  <div className="text-[11px] font-medium text-slate-800 mb-1 px-2 py-0.5 rounded-md bg-white/90 border border-slate-900/5 inline-flex items-center gap-1.5 shadow-2xs">
+                    {botTypingAuthor ? (
+                      <>
+                        <span className="w-4 h-4 rounded-md bg-gradient-to-br from-sky-500 to-indigo-600 text-white inline-flex items-center justify-center shrink-0">
+                          <Bot className="w-2.5 h-2.5" strokeWidth={2.4} />
+                        </span>
+                        <span className="font-semibold text-sky-900">Bot</span>
+                        <span>está digitando</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-4 h-4 rounded-md bg-emerald-600 text-white inline-flex items-center justify-center shrink-0">
+                          <Headset className="w-2.5 h-2.5" strokeWidth={2.4} />
+                        </span>
+                        <span className="font-semibold text-emerald-900">
+                          {remoteTypingAuthor}
+                        </span>
+                        <span>está digitando</span>
+                      </>
+                    )}
                   </div>
-                  <div className="bg-white border border-slate-200 rounded-2xl rounded-bl-sm px-4 py-3 inline-flex items-center gap-1.5 shadow-xs">
+                  <div
+                    className={`rounded-2xl rounded-bl-sm px-4 py-3 inline-flex items-center gap-1.5 shadow-xs ${
+                      botTypingAuthor
+                        ? 'bg-white/95 border border-sky-200'
+                        : 'bg-white border border-emerald-200/90'
+                    }`}
+                  >
                     <span className="w-2 h-2 rounded-full bg-slate-500 typing-dot" />
                     <span className="w-2 h-2 rounded-full bg-slate-500 typing-dot" />
                     <span className="w-2 h-2 rounded-full bg-slate-500 typing-dot" />
@@ -1719,6 +2130,39 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               </button>
             </div>
 
+            {/* Attached Order Context Strip (from Pedidos screen) */}
+            {liveAttachedOrder && (
+              <div className="bg-amber-50/90 border-t border-amber-200 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0 flex items-center gap-2 text-xs text-amber-950">
+                  <Package className="w-4 h-4 text-amber-700 shrink-0" />
+                  <div className="min-w-0 truncate">
+                    <span className="font-semibold">
+                      Contexto anexado · Pedido{' '}
+                      <span className="font-mono tabular-nums">
+                        {liveAttachedOrder.orderCode}
+                      </span>
+                    </span>
+                    <span className="text-amber-800">
+                      {' '}
+                      · {STAGE_LABEL_MAP[liveAttachedOrder.stage]} ·{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatBRL(liveAttachedOrder.amount)}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAttachedOrderContext(null)}
+                  title="Remover contexto do pedido"
+                  aria-label="Remover contexto do pedido"
+                  className="w-7 h-7 rounded-md hover:bg-amber-200/70 text-amber-900 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* WhatsApp-style Composer */}
             <form
               onSubmit={handleComposerSubmit}
@@ -1753,11 +2197,16 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               <div className="flex items-end gap-2">
                 <div className="flex-1 flex items-center bg-white border border-slate-200 rounded-full shadow-xs px-2 min-h-[46px] focus-within:ring-2 focus-within:ring-slate-900/20 focus-within:border-slate-400 transition-shadow">
                   <textarea
+                    ref={composerRef}
                     rows={1}
                     value={draftText}
                     onChange={(e) => handleComposerChange(e.target.value)}
                     onKeyDown={handleComposerKeyDown}
-                    placeholder="Mensagem"
+                    placeholder={
+                      liveAttachedOrder
+                        ? `Mensagem sobre ${liveAttachedOrder.orderCode}...`
+                        : 'Mensagem'
+                    }
                     className="flex-1 min-w-0 h-11 py-2.5 px-3 text-[15px] leading-6 bg-transparent border-0 text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none"
                   />
 
@@ -1957,6 +2406,214 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
           </div>
         </div>
       )}
+
+      {(() => {
+        const reviewMsg =
+          reviewQuoteMsgId && activeChat
+            ? activeChat.messages.find(
+                (m) => m.id === reviewQuoteMsgId && Boolean(m.quote)
+              )
+            : null;
+        const reviewQuote = reviewMsg?.quote;
+        if (!reviewMsg || !reviewQuote) return null;
+
+        const reviewTotal = reviewQuote.items.reduce(
+          (sum, item) => sum + item.qty * item.unitPrice,
+          0
+        );
+        const reviewCar =
+          reviewQuote.vehicleLabel?.trim() ||
+          (activeChat?.vehicleLabel && activeChat.vehicleLabel !== 'Sem veículo'
+            ? activeChat.vehicleLabel.trim()
+            : '');
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4">
+            <div className="w-full sm:max-w-lg max-h-[90dvh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl flex flex-col overflow-hidden">
+              <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0 bg-white">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 truncate font-mono tabular-nums">
+                      Orçamento {reviewQuote.quoteNumber}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      Revise os itens para confirmar o pedido ou pedir alteração
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewQuoteMsgId(null);
+                    setShowQuoteAlterInput(false);
+                    setQuoteAlterText('');
+                  }}
+                  aria-label="Fechar tela do orçamento"
+                  className="p-2 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/70">
+                {reviewCar && (
+                  <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-800">
+                    <CarFront className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="font-semibold">{reviewCar}</span>
+                  </div>
+                )}
+
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    Peças do orçamento ({reviewQuote.items.length})
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {reviewQuote.items.map((item) => (
+                      <div
+                        key={`${reviewQuote.quoteNumber}-${item.code}`}
+                        className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900">
+                            {item.description}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono">{item.code}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.brand}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">Qtd: {item.qty}</span>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 font-mono tabular-nums">
+                          <div className="font-semibold text-slate-900">
+                            {formatBRL(item.qty * item.unitPrice)}
+                          </div>
+                          {item.qty > 1 && (
+                            <div className="text-[11px] text-slate-500">
+                              {formatBRL(item.unitPrice)} un.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="px-3.5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+                    <span className="text-xs text-slate-500">
+                      {reviewQuote.validUntil}
+                    </span>
+                    <div className="text-right">
+                      <span className="text-xs text-slate-500 mr-2">Total</span>
+                      <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                        {formatBRL(reviewTotal)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {reviewQuote.notes && (
+                  <p className="text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                    {reviewQuote.notes}
+                  </p>
+                )}
+
+                {showQuoteAlterInput && (
+                  <div className="bg-white border border-amber-300 rounded-xl p-3.5 space-y-2.5">
+                    <label
+                      htmlFor="quote-alter-textarea"
+                      className="block text-xs font-semibold text-slate-900"
+                    >
+                      O que você deseja alterar neste orçamento?
+                    </label>
+                    <textarea
+                      id="quote-alter-textarea"
+                      rows={3}
+                      value={quoteAlterText}
+                      onChange={(e) => setQuoteAlterText(e.target.value)}
+                      placeholder="Ex.: trocar a marca da pastilha, alterar quantidade ou incluir mais peças..."
+                      className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                      autoFocus
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 border-t border-slate-200 bg-white shrink-0 space-y-2">
+                {!showQuoteAlterInput ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = reviewMsg.id;
+                        setReviewQuoteMsgId(null);
+                        setShowQuoteAlterInput(false);
+                        setQuoteAlterText('');
+                        void handleQuoteAction(targetId, 'aprovado');
+                      }}
+                      className="w-full min-h-[44px] px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>Confirmar e efetuar pedido</span>
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowQuoteAlterInput(true)}
+                        className="min-h-[42px] px-3 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <PencilLine className="w-3.5 h-3.5" />
+                        <span>Alterar orçamento</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewQuoteMsgId(null);
+                          setShowQuoteAlterInput(false);
+                          setQuoteAlterText('');
+                        }}
+                        className="min-h-[42px] px-3 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium rounded-xl transition-colors cursor-pointer"
+                      >
+                        Voltar ao chat
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowQuoteAlterInput(false);
+                        setQuoteAlterText('');
+                      }}
+                      className="min-h-[42px] px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium rounded-xl cursor-pointer"
+                    >
+                      Voltar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!quoteAlterText.trim() || submittingQuoteAlter}
+                      onClick={() =>
+                        void handleSubmitQuoteAlteration(
+                          reviewMsg.id,
+                          quoteAlterText
+                        )
+                      }
+                      className="flex-1 min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                    >
+                      {submittingQuoteAlter
+                        ? 'Enviando...'
+                        : 'Enviar alteração ao atendente'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

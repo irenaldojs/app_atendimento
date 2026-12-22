@@ -18,11 +18,13 @@ import {
   LogOut,
   MessageSquare,
   MessageSquareText,
+  Moon,
   PauseCircle,
   Play,
   Search,
   Send,
   ShoppingBag,
+  Sun,
   TimerOff,
   Trash2,
   Truck,
@@ -31,6 +33,7 @@ import {
 import {
   addVehicleOnServer,
   appendChatMessage,
+  clearAllServerData,
   convertQuoteChatToOrder,
   deleteChatOnServer,
   expireWaitingChatNow,
@@ -110,58 +113,58 @@ const INTENT_VISUAL: Record<
   orcamento: {
     label: 'Orçamento',
     icon: FileSpreadsheet,
-    textColor: 'text-amber-700',
-    openBg: 'bg-amber-50/45 hover:bg-amber-50/85',
-    selectedBg: 'bg-amber-100/80',
+    textColor: 'text-amber-700 dark:text-amber-400',
+    openBg: 'bg-white hover:bg-amber-50/70 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-amber-50 dark:bg-amber-950/45 ring-2 ring-inset ring-amber-500/60 dark:ring-amber-400/50',
     swatchColor: 'bg-amber-500',
   },
   fechar_pedido: {
     label: 'Fechar pedido',
     icon: ShoppingBag,
-    textColor: 'text-emerald-700',
-    openBg: 'bg-emerald-50/45 hover:bg-emerald-50/85',
-    selectedBg: 'bg-emerald-100/80',
+    textColor: 'text-emerald-700 dark:text-emerald-400',
+    openBg: 'bg-white hover:bg-emerald-50/70 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-emerald-50 dark:bg-emerald-950/45 ring-2 ring-inset ring-emerald-500/60 dark:ring-emerald-400/50',
     swatchColor: 'bg-emerald-500',
   },
   pedido: {
     label: 'Status do pedido',
     icon: Truck,
-    textColor: 'text-sky-700',
-    openBg: 'bg-sky-50/50 hover:bg-sky-50/90',
-    selectedBg: 'bg-sky-100/80',
+    textColor: 'text-sky-700 dark:text-sky-400',
+    openBg: 'bg-white hover:bg-sky-50/70 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-sky-50 dark:bg-sky-950/45 ring-2 ring-inset ring-sky-500/60 dark:ring-sky-400/50',
     swatchColor: 'bg-sky-500',
   },
   reclamacao: {
     label: 'Reclamação / Garantia',
     icon: AlertTriangle,
-    textColor: 'text-orange-700',
-    openBg: 'bg-orange-50/50 hover:bg-orange-50/90',
-    selectedBg: 'bg-orange-100/80',
+    textColor: 'text-orange-700 dark:text-orange-400',
+    openBg: 'bg-white hover:bg-orange-50/70 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-orange-50 dark:bg-orange-950/45 ring-2 ring-inset ring-orange-500/60 dark:ring-orange-400/50',
     swatchColor: 'bg-orange-500',
   },
   informacoes: {
     label: 'Dúvidas',
     icon: HelpCircle,
-    textColor: 'text-violet-700',
-    openBg: 'bg-violet-50/45 hover:bg-violet-50/85',
-    selectedBg: 'bg-violet-100/80',
+    textColor: 'text-violet-700 dark:text-violet-400',
+    openBg: 'bg-white hover:bg-violet-50/70 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-violet-50 dark:bg-violet-950/45 ring-2 ring-inset ring-violet-500/60 dark:ring-violet-400/50',
     swatchColor: 'bg-violet-500',
   },
   cancelamento: {
     label: 'Cancelamento',
     icon: Ban,
-    textColor: 'text-rose-700',
-    openBg: 'bg-rose-50/45 hover:bg-rose-50/80',
-    selectedBg: 'bg-rose-100/75',
+    textColor: 'text-rose-700 dark:text-rose-400',
+    openBg: 'bg-white hover:bg-rose-50/70 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-rose-50 dark:bg-rose-950/45 ring-2 ring-inset ring-rose-500/60 dark:ring-rose-400/50',
     swatchColor: 'bg-rose-500',
   },
   geral: {
     label: 'Atendimento',
     icon: MessageSquare,
-    textColor: 'text-slate-600',
-    openBg: 'bg-white hover:bg-slate-50',
-    selectedBg: 'bg-slate-100',
-    swatchColor: 'bg-slate-400',
+    textColor: 'text-slate-700 dark:text-slate-300',
+    openBg: 'bg-white hover:bg-slate-100/80 dark:bg-slate-900/90 dark:hover:bg-slate-800/90',
+    selectedBg: 'bg-slate-100 dark:bg-slate-800 ring-2 ring-inset ring-slate-400/70 dark:ring-slate-500',
+    swatchColor: 'bg-slate-500',
   },
 };
 
@@ -193,6 +196,21 @@ const BUCKET_LABEL: Record<QueueBucket, string> = {
   aguardando: 'Aguardando',
   encerradas: 'Encerradas',
 };
+
+function isVisibleToAttendant(msg: ChatMessage): boolean {
+  if (msg.author === 'bot') return false;
+  if (msg.visibility === 'client_only') return false;
+  return true;
+}
+
+function getLastAttendantMessage(chat: ChatConversation): ChatMessage | undefined {
+  for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
+    if (isVisibleToAttendant(chat.messages[i])) {
+      return chat.messages[i];
+    }
+  }
+  return undefined;
+}
 
 function getQueueTitle(chat: ChatConversation): {
   primaryTitle: string;
@@ -251,7 +269,26 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   const [draftText, setDraftText] = useState('');
   const [typingMap, setTypingMap] = useState<TypingMap>({});
   const [selectedOrderCode, setSelectedOrderCode] = useState<string | null>(null);
+  const [showBotMessages, setShowBotMessages] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('rotapecas_attendant_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'rotapecas_attendant_theme',
+        darkMode ? 'dark' : 'light'
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [darkMode]);
   const [pendingImages, setPendingImages] = useState<
     { id: string; file: File; previewUrl: string; name: string }[]
   >([]);
@@ -365,6 +402,20 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     return activeChatOrders[activeChatOrders.length - 1];
   }, [activeChatOrders, selectedOrderCode]);
 
+  const hiddenBotMessagesCount = useMemo(
+    () =>
+      activeChat
+        ? activeChat.messages.filter((m) => !isVisibleToAttendant(m)).length
+        : 0,
+    [activeChat]
+  );
+
+  const activeVisibleMessages = useMemo(() => {
+    if (!activeChat) return [];
+    if (showBotMessages) return activeChat.messages;
+    return activeChat.messages.filter(isVisibleToAttendant);
+  }, [activeChat, showBotMessages]);
+
   const { orderCardsByMessageId, unattachedOrders } = useMemo(() => {
     const map = new Map<string, OrderRecord[]>();
     const unattached: OrderRecord[] = [];
@@ -372,7 +423,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
       return { orderCardsByMessageId: map, unattachedOrders: unattached };
     }
     for (const ord of activeChatOrders) {
-      const anchorMsgId = findOrderCardMessageId(activeChat.messages, ord.orderCode);
+      const anchorMsgId = findOrderCardMessageId(activeVisibleMessages, ord.orderCode);
       if (anchorMsgId) {
         const list = map.get(anchorMsgId) ?? [];
         list.push(ord);
@@ -382,7 +433,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
       }
     }
     return { orderCardsByMessageId: map, unattachedOrders: unattached };
-  }, [activeChat, activeChatOrders]);
+  }, [activeChat, activeChatOrders, activeVisibleMessages]);
 
   useEffect(() => {
     if (!activeChat?.uid) {
@@ -546,7 +597,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           if (bucket === 'encerradas' || c.category !== intentFilter) return false;
         }
         if (!q) return true;
-        const lastMsg = c.messages[c.messages.length - 1]?.text.toLowerCase() ?? '';
+        const lastMsg = getLastAttendantMessage(c)?.text.toLowerCase() ?? '';
         return (
           c.title.toLowerCase().includes(q) ||
           (c.customerName?.toLowerCase().includes(q) ?? false) ||
@@ -891,6 +942,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
       quote: {
         quoteNumber: `ORC-${Math.floor(9100 + Math.random() * 800)}`,
         erpCode: `ERP-${Math.floor(45000 + Math.random() * 4000)}`,
+        vehicleLabel:
+          activeChat.vehicleLabel && activeChat.vehicleLabel !== 'Sem veículo'
+            ? activeChat.vehicleLabel
+            : undefined,
         validUntil: 'Válido por 48 horas',
         status: 'pendente',
         notes: 'Peças disponíveis na filial para retirada ou entrega hoje.',
@@ -1072,6 +1127,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
         activeChat.customerAddress ||
         `Retirada no balcão (${activeChat.branch})`,
       quoteNumber: quote?.quoteNumber || activeChat.approvedQuoteNumber,
+      items: quote?.items,
       amount: quoteTotal,
       paymentMethod: activeChat.paymentMethod,
       paymentStatus: 'pendente',
@@ -1143,6 +1199,17 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     }
   };
 
+  const handleClearAllChats = async () => {
+    const { chats: clearedChats, orders: clearedOrders } = await clearAllServerData();
+    setChats(clearedChats);
+    setOrders(clearedOrders);
+    setActiveChatId('');
+    setSelectedOrderCode(null);
+    setTypingMap({});
+    setActiveVehicles([]);
+    setMobileView('list');
+  };
+
   const handleResetDemo = async () => {
     const { chats: resetChats, orders: resetOrders } = await resetAllServerData();
     setChats(resetChats);
@@ -1158,33 +1225,57 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   };
 
   return (
-    <div className="h-dvh flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
+    <div
+      className={`${
+        darkMode ? 'dark' : ''
+      } h-dvh flex flex-col bg-[#E2E8F0] dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden transition-colors`}
+    >
       {/* Attendant Topbar */}
-      <header className="h-14 sm:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+      <header className="h-14 sm:h-16 bg-[#0F172A] dark:bg-[#020617] border-b-2 border-amber-500/80 dark:border-amber-500/60 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0 shadow-sm">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-slate-900 text-amber-400 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center shadow-xs">
             <CarFront className="w-5 h-5" />
           </div>
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900">
+          <span className="font-display text-lg font-bold tracking-tight text-white">
             RotaPeças · Atendente
           </span>
         </div>
 
-        <div className="hidden md:flex items-center gap-3 text-xs text-slate-600 truncate">
-          <span className="font-semibold text-slate-900">
+        <div className="hidden md:flex items-center gap-2.5 text-xs text-slate-300 truncate">
+          <span className="font-semibold text-white">
             {ATTENDANT_SESSION.name}
           </span>
-          <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>{ATTENDANT_SESSION.branch}</span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className="text-slate-300">{ATTENDANT_SESSION.branch}</span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onBackToClient}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+            onClick={() => setDarkMode((prev) => !prev)}
+            aria-pressed={darkMode}
+            title={darkMode ? 'Ativar modo claro' : 'Ativar modo noturno'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600/90 text-amber-300 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
           >
-            <MessageSquareText className="w-4 h-4" />
+            {darkMode ? (
+              <>
+                <Sun className="w-4 h-4" />
+                <span className="hidden sm:inline">Modo Claro</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-4 h-4" />
+                <span className="hidden sm:inline">Modo Noturno</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onBackToClient}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800/90 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+          >
+            <MessageSquareText className="w-4 h-4 text-sky-300" />
             <span className="hidden sm:inline">Tela do Cliente</span>
           </button>
 
@@ -1193,7 +1284,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
             onClick={onLogout}
             title="Sair da conta de atendente"
             aria-label="Sair"
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
             <span>Sair</span>
@@ -1206,11 +1297,11 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
         <aside
           className={`${
             mobileView === 'list' ? 'flex' : 'hidden'
-          } md:flex flex-col w-full md:w-80 lg:w-[350px] bg-white border-r border-slate-200 shrink-0 min-h-0`}
+          } md:flex flex-col w-full md:w-80 lg:w-[356px] bg-[#E9EEF5] dark:bg-[#0F172A] border-r-2 border-slate-300 dark:border-slate-700/90 shrink-0 min-h-0`}
         >
-          <div className="p-3.5 border-b border-slate-200 space-y-3 shrink-0">
+          <div className="p-3.5 bg-white dark:bg-slate-900 border-b-2 border-slate-300 dark:border-slate-700/90 space-y-3 shrink-0 shadow-2xs">
             <div className="flex items-center justify-between gap-2">
-              <h1 className="font-display text-sm font-bold text-slate-900">
+              <h1 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
                 Atendimentos
               </h1>
               <button
@@ -1218,10 +1309,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 onClick={() =>
                   setFilterTab((prev) => (prev === 'all' ? 'fila' : 'all'))
                 }
-                className={`text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   filterTab === 'all'
-                    ? 'text-slate-900 underline underline-offset-4'
-                    : 'text-slate-500 hover:text-slate-900'
+                    ? 'text-amber-700 dark:text-amber-400 underline underline-offset-4'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 Ver todas ({chats.length})
@@ -1229,13 +1320,13 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
             </div>
 
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar nome, empresa, telefone ou placa..."
-                className="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                className="w-full h-10 pl-9 pr-3 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 shadow-2xs focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-500/25 transition-colors"
               />
             </div>
 
@@ -1243,7 +1334,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
             <div
               role="tablist"
               aria-label="Etapas do atendimento"
-              className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg"
+              className="grid grid-cols-4 gap-1 p-1 bg-[#E2E8F0] dark:bg-slate-950 border border-slate-300 dark:border-slate-700/80 rounded-xl"
             >
               {QUEUE_BUCKETS.map((bucket) => {
                 const isSelected = filterTab === bucket.id;
@@ -1260,19 +1351,19 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       setFilterTab(bucket.id);
                       if (bucket.id === 'encerradas') setIntentFilter('all');
                     }}
-                    className={`py-1.5 px-1 rounded-md transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 min-w-0 ${
+                    className={`py-1.5 px-1 rounded-lg transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 min-w-0 ${
                       isSelected
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 shadow-sm'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span
                       className={`font-mono text-sm font-bold leading-none tabular-nums ${
-                        hasPriorityInOpen
-                          ? 'text-rose-700'
+                        hasPriorityInOpen && !isSelected
+                          ? 'text-rose-700 dark:text-rose-400'
                           : isSelected
-                          ? 'text-slate-900'
-                          : 'text-slate-700'
+                          ? 'text-white dark:text-slate-950'
+                          : 'text-slate-900 dark:text-slate-100'
                       }`}
                     >
                       {count}
@@ -1286,7 +1377,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
             </div>
 
             {/* 1-Line Active Stage Rule Summary */}
-            <p className="text-[11px] text-slate-500 leading-snug">
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
               {activeBucketMeta
                 ? activeBucketMeta.ruleSummary
                 : 'Exibindo todas as conversas ordenadas por etapa do turno e prioridade.'}
@@ -1314,17 +1405,27 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                     }}
                     className={`${
                       isLastOdd ? 'col-span-2' : ''
-                    } min-h-[32px] px-2.5 py-1.5 rounded-lg border text-left text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    } min-h-[34px] px-2.5 py-1.5 rounded-lg border text-left text-[11px] font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                       isSelected
-                        ? `${visual.selectedBg} border-slate-400 text-slate-900`
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'bg-slate-900 dark:bg-slate-700 border-slate-900 dark:border-amber-400 text-white shadow-xs'
+                        : 'bg-[#F8FAFC] dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/80 hover:border-slate-400 dark:hover:border-slate-500'
                     }`}
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
-                      <FilterIcon className={`w-3.5 h-3.5 shrink-0 ${visual.textColor}`} />
+                      <FilterIcon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-amber-300' : visual.textColor
+                        }`}
+                      />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
+                    <span
+                      className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                        isSelected
+                          ? 'text-amber-200'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
                       {count}
                     </span>
                   </button>
@@ -1333,14 +1434,27 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70">
+          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
             {filteredChats.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                Nenhum atendimento na aba{' '}
-                <span className="font-semibold text-slate-700">
-                  {activeBucketMeta ? activeBucketMeta.label : 'selecionada'}
-                </span>
-                .
+              <div className="p-6 text-center text-xs text-slate-600 dark:text-slate-400 bg-white/80 dark:bg-slate-900/70 border border-slate-300 dark:border-slate-700 rounded-xl space-y-2">
+                {chats.length === 0 ? (
+                  <>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Fila vazia (banco em memória pronto)
+                    </div>
+                    <p className="leading-relaxed">
+                      Abra a tela do cliente no celular ou em outra aba, informe um telefone e envie uma mensagem para conversar em tempo real.
+                    </p>
+                  </>
+                ) : (
+                  <div>
+                    Nenhum atendimento na aba{' '}
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {activeBucketMeta ? activeBucketMeta.label : 'selecionada'}
+                    </span>
+                    .
+                  </div>
+                )}
               </div>
             ) : (
               filteredChats.map((chat) => {
@@ -1349,7 +1463,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 const isTypingHere =
                   Boolean(typingHereEntry) &&
                   typingHereEntry.authorName !== ATTENDANT_SESSION.name;
-                const lastMessage = chat.messages[chat.messages.length - 1];
+                const lastMessage = getLastAttendantMessage(chat);
                 const bucket = getQueueBucket(chat);
                 const isResolved = bucket === 'encerradas';
                 const priority = getFlowPriority(chat);
@@ -1358,39 +1472,45 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 const IntentIcon = visual.icon;
                 const { primaryTitle, isIdentified } = getQueueTitle(chat);
 
+                const isUrgent =
+                  !isResolved &&
+                  (priority === 'alta' ||
+                    Boolean(chat.priorityReason) ||
+                    Boolean(chat.returnedFromClosedQuote));
+
                 const rowBackground = isResolved
                   ? isSelected
-                    ? 'bg-slate-100'
-                    : 'bg-slate-50/50 hover:bg-slate-100/70'
-                  : chat.returnedFromClosedQuote && bucket === 'abertas'
+                    ? 'bg-slate-200/90 dark:bg-slate-800 border-slate-400 dark:border-slate-500 ring-1 ring-slate-400/60'
+                    : 'bg-slate-100/85 hover:bg-white dark:bg-slate-900/60 dark:hover:bg-slate-800/70 border-slate-300/90 dark:border-slate-800'
+                  : isUrgent && (bucket === 'abertas' || bucket === 'fila')
                   ? isSelected
-                    ? 'bg-rose-100/80'
-                    : 'bg-rose-50/60 hover:bg-rose-50'
+                    ? 'bg-rose-100 dark:bg-rose-950/65 border-rose-400 dark:border-rose-500 ring-2 ring-inset ring-rose-500/40'
+                    : 'bg-rose-50/90 hover:bg-rose-100/75 dark:bg-rose-950/35 dark:hover:bg-rose-950/55 border-rose-300 dark:border-rose-800/80'
                   : isSelected
-                  ? visual.selectedBg
-                  : visual.openBg;
+                  ? `${visual.selectedBg} border-slate-400 dark:border-slate-500 shadow-xs`
+                  : `${visual.openBg} border-slate-300/90 dark:border-slate-700/80 shadow-2xs`;
 
                 return (
                   <div
                     key={chat.id}
-                    className={`group relative transition-colors ${rowBackground}`}
+                    className={`group relative rounded-xl border transition-all ${rowBackground}`}
                   >
                     <button
                       type="button"
                       onClick={() => handleSelectChat(chat.id)}
-                      className="w-full text-left px-4 py-3.5 pr-10 flex flex-col gap-1 cursor-pointer min-h-[72px]"
+                      className="w-full text-left px-3.5 py-3 pr-9 flex flex-col gap-1 cursor-pointer min-h-[72px]"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-900 truncate">
+                        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {primaryTitle}
                         </span>
-                        <span className="font-mono text-[11px] text-slate-500 shrink-0 tabular-nums">
+                        <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 shrink-0 tabular-nums">
                           {formatTime(chat.updatedAt)}
                         </span>
                       </div>
 
                       {isIdentified && (
-                        <div className="text-xs font-medium text-slate-700 truncate">
+                        <div className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
                           {chat.title}
                         </div>
                       )}
@@ -1399,20 +1519,29 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       <div className="flex items-center gap-1.5 text-[11px] truncate">
                         <IntentIcon
                           className={`w-3.5 h-3.5 shrink-0 ${
-                            isResolved ? 'text-slate-400' : visual.textColor
+                            isResolved ? 'text-slate-500 dark:text-slate-500' : visual.textColor
                           }`}
                         />
                         <span
                           className={`font-semibold shrink-0 ${
-                            isResolved ? 'text-slate-500' : visual.textColor
+                            isResolved ? 'text-slate-600 dark:text-slate-400' : visual.textColor
                           }`}
                         >
                           {visual.label}
                         </span>
-                        <span className="text-slate-400" aria-hidden="true">·</span>
+                        <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
 
-                        {bucket === 'fila' && (
-                          <span className="inline-flex items-center gap-1 text-sky-700 font-medium truncate">
+                        {bucket === 'fila' && isUrgent && (
+                          <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 font-semibold truncate">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>
+                              {chat.priorityReason || 'Urgência · Prioridade alta'}
+                            </span>
+                          </span>
+                        )}
+
+                        {bucket === 'fila' && !isUrgent && (
+                          <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium truncate">
                             <Bot className="w-3 h-3 shrink-0" />
                             <span>
                               {chat.status === 'bot' ? 'Somente bot' : 'Aguardando 1º contato'}
@@ -1421,7 +1550,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         )}
 
                         {bucket === 'abertas' && chat.returnedFromClosedQuote && (
-                          <span className="inline-flex items-center gap-1 text-rose-700 font-semibold truncate">
+                          <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 font-semibold truncate">
                             <ArrowUpCircle className="w-3 h-3 shrink-0" />
                             <span>Prioridade · Retorno orçamento</span>
                           </span>
@@ -1429,20 +1558,27 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
                         {bucket === 'abertas' && !chat.returnedFromClosedQuote && (
                           <span
-                            className={`truncate font-medium ${
-                              priority === 'alta' ? 'text-rose-700' : 'text-emerald-700'
+                            className={`inline-flex items-center gap-1 truncate ${
+                              isUrgent
+                                ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                : 'text-emerald-700 dark:text-emerald-400 font-medium'
                             }`}
                           >
-                            {priority === 'alta'
-                              ? 'Prioridade alta'
-                              : chat.orderStage
-                              ? `Etapa: ${STAGE_LABEL_MAP[chat.orderStage]}`
-                              : 'Em contato humano'}
+                            {isUrgent && (
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {isUrgent
+                                ? chat.priorityReason || 'Urgência · Prioridade alta'
+                                : chat.orderStage
+                                ? `Etapa: ${STAGE_LABEL_MAP[chat.orderStage]}`
+                                : 'Em contato humano'}
+                            </span>
                           </span>
                         )}
 
                         {bucket === 'aguardando' && (
-                          <span className="inline-flex items-center gap-1 text-amber-700 font-semibold font-mono tabular-nums truncate">
+                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold font-mono tabular-nums truncate">
                             <Clock className="w-3 h-3 shrink-0" />
                             <span>
                               {remainingMs !== null
@@ -1453,7 +1589,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         )}
 
                         {bucket === 'encerradas' && (
-                          <span className="inline-flex items-center gap-1 text-slate-500 truncate">
+                          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 truncate">
                             {chat.status === 'fechado' && (
                               <Lock className="w-3 h-3 shrink-0" />
                             )}
@@ -1467,48 +1603,46 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       </div>
 
                       {(chat.originQuoteNumber || chat.linkedOrderCode) && (
-                        <div className="text-[10px] font-mono text-slate-500 truncate">
+                        <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400 truncate">
                           Origem: {chat.linkedOrderCode || chat.originQuoteNumber}
                         </div>
                       )}
 
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         {isTypingHere ? (
-                          <span className="text-xs font-medium text-amber-700 truncate">
+                          <span className="text-xs font-semibold text-amber-700 dark:text-amber-400 truncate">
                             Digitando...
                           </span>
                         ) : (
-                          <span className="text-xs text-slate-600 truncate">
+                          <span className="text-xs text-slate-600 dark:text-slate-400 truncate">
                             {lastMessage
                               ? `${
                                   lastMessage.author === 'attendant' ? 'Você: ' : ''
                                 }${lastMessage.text}`
-                              : 'Sem mensagens'}
+                              : 'Em triagem no bot...'}
                           </span>
                         )}
 
                         {chat.unreadCount > 0 && (
-                          <span className="min-w-[20px] h-5 px-1.5 bg-slate-900 text-white text-[11px] font-semibold rounded-md flex items-center justify-center shrink-0 tabular-nums">
+                          <span className="min-w-[20px] h-5 px-1.5 bg-amber-500 text-slate-950 text-[11px] font-bold rounded-md flex items-center justify-center shrink-0 tabular-nums">
                             {chat.unreadCount}
                           </span>
                         )}
                       </div>
                     </button>
 
-                    {chats.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteChat(chat.id);
-                        }}
-                        aria-label={`Remover atendimento ${primaryTitle}`}
-                        title="Remover atendimento"
-                        className="absolute right-2 top-3 opacity-0 group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-white transition-all cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteChat(chat.id);
+                      }}
+                      aria-label={`Remover atendimento ${primaryTitle}`}
+                      title="Remover atendimento"
+                      className="absolute right-2 top-2.5 opacity-0 group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-white dark:hover:bg-slate-800 transition-all cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 );
               })
@@ -1523,40 +1657,40 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
           onDrop={handleChatDrop}
           className={`${
             mobileView === 'chat' ? 'flex' : 'hidden'
-          } md:flex relative flex-1 flex-col bg-slate-50 min-w-0 min-h-0 ${
-            isDraggingImage ? 'ring-2 ring-inset ring-amber-500 bg-amber-50/30' : ''
+          } md:flex relative flex-1 flex-col bg-[#F1F5F9] dark:bg-[#0B1220] min-w-0 min-h-0 ${
+            isDraggingImage ? 'ring-2 ring-inset ring-amber-500 bg-amber-50/30 dark:bg-amber-950/20' : ''
           }`}
         >
           {activeChat ? (
             <>
-              <div className="bg-white border-b border-slate-200 px-3 sm:px-5 py-3 flex items-center justify-between gap-3 shrink-0">
+              <div className="bg-white dark:bg-slate-900 border-b border-slate-300 dark:border-slate-700/90 px-3 sm:px-5 py-3 flex items-center justify-between gap-3 shrink-0 shadow-2xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setMobileView('list')}
                     aria-label="Voltar para fila"
-                    className="md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 shrink-0 cursor-pointer"
+                    className="md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </button>
                   <div className="min-w-0">
-                    <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
+                    <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                       {getQueueTitle(activeChat).isIdentified
                         ? `${getQueueTitle(activeChat).primaryTitle} · ${activeChat.title}`
                         : activeChat.title}
                     </h2>
-                    <div className="text-xs text-slate-500 truncate flex items-center gap-1.5">
+                    <div className="text-xs text-slate-600 dark:text-slate-400 truncate flex items-center gap-1.5">
                       <span
                         className={`font-semibold ${
                           getQueueBucket(activeChat) === 'encerradas'
-                            ? 'text-slate-500'
+                            ? 'text-slate-500 dark:text-slate-400'
                             : (INTENT_VISUAL[activeChat.category] ?? INTENT_VISUAL.geral).textColor
                         }`}
                       >
                         {(INTENT_VISUAL[activeChat.category] ?? INTENT_VISUAL.geral).label}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="truncate">
+                      <span className="truncate font-mono tabular-nums text-[11px]">
                         {activeChat.customerPhone || activeChat.branch}
                         {activeChat.customerCity ? ` · ${activeChat.customerCity}` : ''}
                       </span>
@@ -1568,9 +1702,9 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                   type="button"
                   onClick={() => setShowMobileDetails(true)}
                   aria-label="Abrir etapas e detalhes do cliente"
-                  className="xl:hidden min-h-[44px] px-3 inline-flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 rounded-lg text-xs font-medium text-slate-700 cursor-pointer shrink-0"
+                  className="xl:hidden min-h-[42px] px-3 inline-flex items-center gap-1.5 border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0"
                 >
-                  <Info className="w-4 h-4" />
+                  <Info className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                   <span className="hidden sm:inline">Etapas & Dados</span>
                 </button>
               </div>
@@ -1580,47 +1714,57 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 const activeBucket = getQueueBucket(activeChat);
                 const activeRemainingMs = getRemainingWaitingMs(activeChat, nowMs);
                 return (
-                  <div className="bg-slate-50/90 border-b border-slate-200 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-                    <div className="flex flex-wrap items-center gap-2 text-slate-600 min-w-0">
+                  <div className="bg-[#E9EEF5] dark:bg-[#131D31] border-b-2 border-slate-300 dark:border-slate-700/90 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-300 min-w-0">
                       <span
-                        className={`font-semibold ${
+                        className={`font-bold ${
                           activeBucket === 'fila'
-                            ? 'text-sky-700'
+                            ? 'text-sky-700 dark:text-sky-400'
                             : activeBucket === 'abertas'
                             ? activeChat.returnedFromClosedQuote
-                              ? 'text-rose-700'
-                              : 'text-emerald-700'
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
                             : activeBucket === 'aguardando'
-                            ? 'text-amber-700'
-                            : 'text-slate-600'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
                         {BUCKET_LABEL[activeBucket]}
                       </span>
-                      <span aria-hidden="true" className="text-slate-300">·</span>
-                      <span className="truncate">
+                      <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
+                      <span className="truncate font-medium">
                         {STATUS_LABEL[activeChat.status]}
                         {activeChat.resolutionReason
                           ? ` — ${RESOLUTION_LABEL[activeChat.resolutionReason]}`
                           : ''}
                       </span>
 
-                      {activeBucket === 'abertas' && activeChat.returnedFromClosedQuote && (
-                        <>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
-                            <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              {activeChat.priorityReason || 'Prioridade · Retorno de orçamento'}
+                      {activeBucket !== 'encerradas' &&
+                        (activeChat.returnedFromClosedQuote ||
+                          Boolean(activeChat.priorityReason) ||
+                          getFlowPriority(activeChat) === 'alta') && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-300 font-semibold">
+                              {activeChat.returnedFromClosedQuote ? (
+                                <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {activeChat.priorityReason ||
+                                  (activeChat.returnedFromClosedQuote
+                                    ? 'Prioridade · Retorno de orçamento'
+                                    : 'Urgência · Prioridade alta')}
+                              </span>
                             </span>
-                          </span>
-                        </>
-                      )}
+                          </>
+                        )}
 
                       {activeBucket === 'aguardando' && activeRemainingMs !== null && (
                         <>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-700 tabular-nums">
+                          <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
+                          <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-800 dark:text-amber-400 tabular-nums">
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                             <span>
                               Encerra pelo bot em {formatCountdownMmSs(activeRemainingMs)}
@@ -1631,8 +1775,8 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
                       {(activeChat.originQuoteNumber || activeChat.linkedOrderCode) && (
                         <>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="font-mono text-[11px] text-slate-500">
+                          <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
+                          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
                             Origem: {activeChat.linkedOrderCode || activeChat.originQuoteNumber}
                           </span>
                         </>
@@ -1644,7 +1788,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleStartHumanAttendance(activeChat)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
                         >
                           <Play className="w-3 h-3" />
                           <span>Iniciar atendimento</span>
@@ -1658,9 +1802,9 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                             onClick={() =>
                               void handleChangeChatStatus('aguardando_cliente')
                             }
-                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
-                            <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                            <PauseCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                             <span>Aguardar cliente (15 min)</span>
                           </button>
 
@@ -1668,7 +1812,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleConvertToOrder(activeChat)}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-xs"
                             >
                               <ArrowRightLeft className="w-3 h-3" />
                               <span>Converter em Pedido</span>
@@ -1680,7 +1824,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleOpenComplaint(activeChat)}
-                              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-orange-50 border border-orange-200 text-orange-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-orange-50 dark:hover:bg-orange-950/60 border border-orange-300 dark:border-orange-700 text-orange-800 dark:text-orange-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                             >
                               <AlertTriangle className="w-3 h-3" />
                               <span>Abrir Garantia</span>
@@ -1697,7 +1841,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                                   : 'concluido'
                               )
                             }
-                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 text-rose-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                           >
                             {activeChat.category === 'orcamento'
                               ? 'Encerrar (Perdido)'
@@ -1723,7 +1867,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                             onClick={() =>
                               void handleChangeChatStatus('em_atendimento')
                             }
-                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                           >
                             Voltar para Abertas
                           </button>
@@ -1742,7 +1886,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       )}
 
                       {activeBucket === 'encerradas' && !activeChat.isLocked && (
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">
                           Novo contato entra na Fila · compra do orçamento reabre em Abertas com prioridade
                         </span>
                       )}
@@ -1751,14 +1895,68 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 );
               })()}
 
-              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
-                {activeChat.messages.map((msg, idx) => {
-                  const prevMsg = activeChat.messages[idx - 1];
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <button
+                  type="button"
+                  onClick={() => setShowBotMessages((prev) => !prev)}
+                  aria-pressed={showBotMessages}
+                  title={
+                    showBotMessages
+                      ? 'Ocultar mensagens do Bot'
+                      : 'Mostrar mensagens do Bot'
+                  }
+                  className={`absolute top-3 right-4 z-20 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border-2 text-xs font-semibold shadow-md backdrop-blur-sm transition-all cursor-pointer ${
+                    showBotMessages
+                      ? 'bg-sky-600 hover:bg-sky-700 border-sky-700 dark:border-sky-400 text-white'
+                      : 'bg-white/95 dark:bg-slate-900/95 hover:bg-sky-50 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-md inline-flex items-center justify-center shrink-0 ${
+                      showBotMessages
+                        ? 'bg-white/20 text-white'
+                        : 'bg-gradient-to-br from-sky-500 to-indigo-600 text-white'
+                    }`}
+                  >
+                    <Bot className="w-3.5 h-3.5" strokeWidth={2.3} />
+                  </span>
+                  <span>Bot</span>
+                  {hiddenBotMessagesCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                        showBotMessages
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {hiddenBotMessagesCount}
+                    </span>
+                  )}
+                </button>
+
+                <div className="flex-1 overflow-y-auto px-4 sm:px-6 pt-14 pb-5 space-y-4 chat-wallpaper">
+                {activeVisibleMessages.length === 0 &&
+                  unattachedOrders.length === 0 && (
+                    <div className="my-6 max-w-md mx-auto bg-white/95 dark:bg-slate-900/95 border border-slate-300 dark:border-slate-700 rounded-2xl p-5 text-center shadow-sm space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Cliente em triagem automática no bot
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Assim que o cliente finalizar a seleção (ex.: veículo e lista de peças) ou enviar uma dúvida, o resumo formatado aparecerá aqui. Use o botão Bot acima se quiser acompanhar a triagem.
+                      </p>
+                    </div>
+                  )}
+
+                {activeVisibleMessages.map((msg, idx) => {
+                  const prevMsg = activeVisibleMessages[idx - 1];
                   const showDayDivider =
                     !prevMsg ||
                     formatDayLabel(prevMsg.timestamp) !==
                       formatDayLabel(msg.timestamp);
                   const isAttendant = msg.author === 'attendant';
+                  const isBot = msg.author === 'bot';
+                  const isBotTriageClientMsg =
+                    !isAttendant && !isBot && msg.visibility === 'client_only';
                   const orderCardsForMsg =
                     orderCardsByMessageId.get(msg.id) ?? [];
 
@@ -1766,7 +1964,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                     <React.Fragment key={msg.id}>
                       {showDayDivider && (
                         <div className="flex items-center justify-center py-2">
-                          <span className="text-[11px] font-medium text-slate-500 px-3 py-1 bg-slate-200/60 rounded-md">
+                          <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 px-3 py-1 bg-white/95 dark:bg-slate-900/95 border border-slate-300 dark:border-slate-700 rounded-md shadow-xs">
                             {formatDayLabel(msg.timestamp)}
                           </span>
                         </div>
@@ -1777,10 +1975,24 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                           isAttendant ? 'items-end' : 'items-start'
                         }`}
                       >
-                        <div className="text-[11px] text-slate-500 mb-1 px-1 flex items-center gap-1.5">
-                          <span className="font-medium text-slate-600">
-                            {msg.authorName}
-                          </span>
+                        <div className="text-[11px] text-slate-700 dark:text-slate-300 mb-1 px-2 py-0.5 rounded-md bg-white/95 dark:bg-slate-900/95 border border-slate-300/80 dark:border-slate-700 flex items-center gap-1.5 shadow-2xs">
+                          {isBot ? (
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900 dark:text-sky-300">
+                              <span className="w-4 h-4 rounded-md bg-gradient-to-br from-sky-500 to-indigo-600 text-white inline-flex items-center justify-center shadow-2xs shrink-0">
+                                <Bot className="w-2.5 h-2.5" strokeWidth={2.4} />
+                              </span>
+                              <span>Bot</span>
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {msg.authorName}
+                            </span>
+                          )}
+                          {isBotTriageClientMsg && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/80 text-sky-800 dark:text-sky-200 text-[10px] font-semibold">
+                              Triagem bot
+                            </span>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span className="font-mono tabular-nums">
                             {formatTime(msg.timestamp)}
@@ -1796,16 +2008,18 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                               : 'max-w-[90%] sm:max-w-[78%] lg:max-w-[68%]'
                           } rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                             isAttendant
-                              ? 'bg-slate-900 text-white rounded-br-sm'
-                              : 'bg-white border border-slate-200 text-slate-900 rounded-bl-sm shadow-xs'
+                              ? 'bg-[#1E293B] dark:bg-sky-600 text-white rounded-br-sm shadow-sm'
+                              : isBot
+                                ? 'bg-sky-50 dark:bg-sky-950/90 border border-sky-300 dark:border-sky-700 text-slate-900 dark:text-sky-50 rounded-bl-sm shadow-sm'
+                                : 'bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-bl-sm shadow-sm'
                           }`}
                         >
                           {msg.attachmentLabel && !msg.audioUrl && !msg.imageUrl && (
                             <div
                               className={`mb-2 px-2.5 py-1.5 rounded-lg text-xs font-mono ${
                                 isAttendant
-                                  ? 'bg-slate-800 text-amber-300'
-                                  : 'bg-slate-100 text-slate-700'
+                                  ? 'bg-slate-800 dark:bg-sky-700/80 text-amber-300 dark:text-amber-200'
+                                  : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                               }`}
                             >
                               Anexo: {msg.attachmentLabel}
@@ -1825,7 +2039,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                               />
                               <div
                                 className={`text-[10px] mt-0.5 ${
-                                  isAttendant ? 'text-slate-300' : 'text-slate-400'
+                                  isAttendant ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
                                 }`}
                               >
                                 Áudio temporário (expira em 24h)
@@ -1844,13 +2058,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                           {msg.payment && (
                             <PaymentCard
                               payment={msg.payment}
-                              onConfirmPayment={(details) =>
-                                handleConfirmPayment(
-                                  activeChat.id,
-                                  msg.id,
-                                  details
-                                )
-                              }
+                              mode="attendant"
                             />
                           )}
 
@@ -1864,7 +2072,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
                           {isAttendant && (
                             <div className="mt-1 flex justify-end">
-                              <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
+                              <CheckCheck className="w-3.5 h-3.5 text-slate-300 dark:text-sky-100" />
                             </div>
                           )}
                         </div>
@@ -1878,8 +2086,8 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                     key={ord.orderCode}
                     className="flex flex-col items-start"
                   >
-                    <div className="w-full max-w-[94%] sm:max-w-[82%] lg:max-w-[76%] rounded-2xl rounded-bl-sm px-4 py-3 bg-white border border-slate-200 shadow-xs">
-                      <div className="text-xs font-semibold text-slate-900">
+                    <div className="w-full max-w-[94%] sm:max-w-[82%] lg:max-w-[76%] rounded-2xl rounded-bl-sm px-4 py-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 shadow-sm">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
                         Acompanhamento do pedido {ord.orderCode}
                       </div>
                       <OrderChatCard
@@ -1892,24 +2100,25 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
                 {activeTypingAuthor && (
                   <div className="flex flex-col items-start" aria-live="polite">
-                    <div className="text-[11px] text-slate-500 mb-1 px-1">
+                    <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 mb-1 px-2 py-0.5 rounded-md bg-white/95 dark:bg-slate-900/95 border border-slate-300 dark:border-slate-700">
                       {activeTypingAuthor} está digitando
                     </div>
-                    <div className="bg-white border border-slate-200 rounded-2xl rounded-bl-sm px-4 py-3 inline-flex items-center gap-1.5 shadow-xs">
-                      <span className="w-2 h-2 rounded-full bg-slate-500 typing-dot" />
-                      <span className="w-2 h-2 rounded-full bg-slate-500 typing-dot" />
-                      <span className="w-2 h-2 rounded-full bg-slate-500 typing-dot" />
+                    <div className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-2xl rounded-bl-sm px-4 py-3 inline-flex items-center gap-1.5 shadow-sm">
+                      <span className="w-2 h-2 rounded-full bg-slate-500 dark:bg-slate-300 typing-dot" />
+                      <span className="w-2 h-2 rounded-full bg-slate-500 dark:bg-slate-300 typing-dot" />
+                      <span className="w-2 h-2 rounded-full bg-slate-500 dark:bg-slate-300 typing-dot" />
                     </div>
                   </div>
                 )}
 
                 <div ref={messagesEndRef} />
+                </div>
               </div>
 
               {activeChat.isLocked ? (
-                <div className="bg-slate-100 border-t border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 shrink-0">
+                <div className="bg-[#E9EEF5] dark:bg-slate-900 border-t-2 border-slate-300 dark:border-slate-700 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800 dark:text-slate-200 shrink-0">
                   <div className="flex items-center gap-2 font-medium">
-                    <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                    <Lock className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
                     <span>
                       Atendimento <strong>Fechado (somente leitura)</strong>
                       {activeChat.resolutionReason === 'convertido'
@@ -1923,7 +2132,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       onClick={() =>
                         handleSelectChat(activeChat.convertedToChatId!)
                       }
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-300 text-white dark:text-slate-950 font-semibold cursor-pointer"
                     >
                       Abrir chamada de Pedido
                     </button>
@@ -1932,7 +2141,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               ) : (
                 <form
                   onSubmit={handleSendAttendantMessage}
-                  className="bg-white border-t border-slate-200 p-3 sm:p-4 shrink-0 space-y-2.5"
+                  className="bg-[#E9EEF5] dark:bg-slate-900 border-t-2 border-slate-300 dark:border-slate-700/90 p-3 sm:p-4 shrink-0 space-y-2.5"
                 >
                   <input
                     ref={imageInputRef}
@@ -1946,13 +2155,13 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                   />
 
                   {mediaNotice && (
-                    <div role="alert" className="text-xs font-medium text-rose-700">
+                    <div role="alert" className="text-xs font-semibold text-rose-700 dark:text-rose-400">
                       {mediaNotice}
                     </div>
                   )}
 
                   {isUploadingImage && (
-                    <div role="status" className="text-xs text-slate-600">
+                    <div role="status" className="text-xs text-slate-700 dark:text-slate-300">
                       Otimizando e enviando foto ao cliente...
                     </div>
                   )}
@@ -1962,7 +2171,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       {pendingImages.map((img) => (
                         <div
                           key={img.id}
-                          className="relative shrink-0 group rounded-lg border border-slate-200 bg-slate-50 p-1"
+                          className="relative shrink-0 group rounded-lg border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 p-1"
                         >
                           <img
                             src={img.previewUrl}
@@ -1980,8 +2189,8 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                           </button>
                         </div>
                       ))}
-                      <div className="text-[11px] text-slate-500 leading-snug shrink-0 pr-2">
-                        <div className="font-medium text-slate-700">
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug shrink-0 pr-2">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">
                           {pendingImages.length === 1
                             ? '1 foto pronta para envio'
                             : `${pendingImages.length} fotos prontas para envio`}
@@ -1996,7 +2205,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       type="button"
                       onClick={handleSendSampleErpQuote}
                       title="Enviar cartão de orçamento formatado do ERP"
-                      className="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border-2 border-amber-400 dark:border-amber-500/70 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/70 text-xs font-bold transition-colors shrink-0 cursor-pointer whitespace-nowrap shadow-2xs"
                     >
                       <FileSpreadsheet className="w-4 h-4" />
                       <span className="hidden sm:inline">Enviar orçamento ERP</span>
@@ -2008,7 +2217,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                       onClick={() => imageInputRef.current?.click()}
                       title="Anexar foto (ou cole com Ctrl+V)"
                       aria-label="Anexar foto"
-                      className="min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                      className="min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors shrink-0 cursor-pointer disabled:opacity-50 shadow-2xs"
                     >
                       <ImagePlus className="w-4 h-4" />
                     </button>
@@ -2025,7 +2234,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                           ? 'Adicionar legenda (opcional)...'
                           : 'Responder ao cliente ou colar foto (Ctrl+V)...'
                       }
-                      className="flex-1 h-11 py-2.5 px-3.5 text-sm leading-5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 resize-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                      className="flex-1 h-11 py-2.5 px-3.5 text-sm leading-5 bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 resize-none overflow-hidden shadow-2xs focus:outline-none focus:border-slate-900 dark:focus:border-amber-400 focus:ring-2 focus:ring-amber-500/25 transition-colors"
                     />
 
                     <button
@@ -2035,7 +2244,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                         (!draftText.trim() && pendingImages.length === 0)
                       }
                       aria-label="Enviar mensagem"
-                      className="min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                      className="min-h-[44px] px-4 bg-slate-900 dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-300 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white dark:text-slate-950 dark:disabled:text-slate-500 text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed shadow-xs"
                     >
                       <Send className="w-4 h-4" />
                       <span className="hidden sm:inline">Enviar</span>
@@ -2045,22 +2254,31 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               )}
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center p-8 text-sm text-slate-500">
-              Selecione um cliente na fila à esquerda.
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto space-y-2">
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                {chats.length === 0
+                  ? 'Aguardando conversas reais'
+                  : 'Selecione um cliente na fila à esquerda'}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                {chats.length === 0
+                  ? 'O banco em memória está limpo. Assim que um cliente abrir o chat no celular ou em outra aba, a conversa aparecerá automaticamente na Fila.'
+                  : 'Escolha um atendimento na lista lateral para visualizar o histórico e responder ao cliente.'}
+              </p>
             </div>
           )}
         </main>
 
-        <aside className="hidden xl:flex xl:w-84 border-l border-slate-200 bg-white shrink-0 min-h-0 flex-col">
-          <div className="p-2 border-b border-slate-200 bg-slate-50 shrink-0">
-            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-200/70 rounded-lg">
+        <aside className="hidden xl:flex xl:w-[350px] border-l-2 border-slate-300 dark:border-slate-700/90 bg-[#E9EEF5] dark:bg-[#0F172A] shrink-0 min-h-0 flex-col">
+          <div className="p-2.5 border-b-2 border-slate-300 dark:border-slate-700/90 bg-white dark:bg-slate-900 shrink-0">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#E2E8F0] dark:bg-slate-950 border border-slate-300 dark:border-slate-700/80 rounded-xl">
               <button
                 type="button"
                 onClick={() => setRightPanelTab('workflow')}
-                className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1.5 px-2 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
                   rightPanelTab === 'workflow'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 shadow-sm'
+                    : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Etapas & Setores
@@ -2068,10 +2286,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setRightPanelTab('details')}
-                className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1.5 px-2 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
                   rightPanelTab === 'details'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 shadow-sm'
+                    : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Detalhes
@@ -2098,6 +2316,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               onAttachVehicleToChat={handleAttachVehicleToChat}
               onChangeChatStatus={handleChangeChatStatus}
               onChangeChatCategory={handleChangeChatCategory}
+              onClearAllChats={handleClearAllChats}
               onResetDemo={handleResetDemo}
             />
           )}
@@ -2106,22 +2325,22 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
       {showMobileDetails && (
         <div
-          className="fixed inset-0 z-50 xl:hidden flex justify-end bg-slate-950/40 backdrop-blur-xs"
+          className="fixed inset-0 z-50 xl:hidden flex justify-end bg-slate-950/60 backdrop-blur-xs"
           onClick={() => setShowMobileDetails(false)}
         >
           <div
-            className="w-full max-w-sm h-full bg-white shadow-xl flex flex-col"
+            className="w-full max-w-sm h-full bg-[#E9EEF5] dark:bg-[#0F172A] border-l-2 border-slate-300 dark:border-slate-700 shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-2 border-b border-slate-200 bg-slate-50 flex items-center gap-2 shrink-0">
-              <div className="flex-1 grid grid-cols-2 gap-1 p-1 bg-slate-200/70 rounded-lg">
+            <div className="p-2.5 border-b-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center gap-2 shrink-0">
+              <div className="flex-1 grid grid-cols-2 gap-1 p-1 bg-[#E2E8F0] dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setRightPanelTab('workflow')}
-                  className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`py-1.5 px-2 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
                     rightPanelTab === 'workflow'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 shadow-sm'
+                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Etapas & Setores
@@ -2129,10 +2348,10 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setRightPanelTab('details')}
-                  className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`py-1.5 px-2 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
                     rightPanelTab === 'details'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 shadow-sm'
+                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Detalhes
@@ -2141,7 +2360,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setShowMobileDetails(false)}
-                className="min-h-[36px] px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                className="min-h-[36px] px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 Fechar
               </button>
@@ -2166,6 +2385,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
                 onAttachVehicleToChat={handleAttachVehicleToChat}
                 onChangeChatStatus={handleChangeChatStatus}
                 onChangeChatCategory={handleChangeChatCategory}
+                onClearAllChats={handleClearAllChats}
                 onResetDemo={handleResetDemo}
                 onCloseDrawer={() => setShowMobileDetails(false)}
               />

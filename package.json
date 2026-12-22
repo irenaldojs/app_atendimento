@@ -4,10 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "bun --watch server.ts",
-    "start": "bun server.ts",
-    "build": "bun --bun vite build",
-    "preview": "bun --bun vite preview",
+    "dev": "node server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
