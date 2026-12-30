@@ -76,6 +76,7 @@ import {
   UserSession,
   Vehicle,
 } from '../types/chat';
+import { formatVehicleLabel } from '../data/vehicleCatalog';
 import { ContextDrawer } from './ContextDrawer';
 import { OrderChatCard } from './OrderChatCard';
 import { OrderWorkflowPanel } from './OrderWorkflowPanel';
@@ -83,11 +84,12 @@ import { PaymentCard } from './PaymentCard';
 import { QuoteCard } from './QuoteCard';
 
 interface AttendantDashboardProps {
+  attendantSession?: UserSession;
   onBackToClient: () => void;
   onLogout: () => void;
 }
 
-const ATTENDANT_SESSION: UserSession = {
+const DEFAULT_ATTENDANT_SESSION: UserSession = {
   id: 'uid_atendente_11999990001',
   uid: 'uid_atendente_11999990001',
   name: 'Marcos Oliveira',
@@ -252,9 +254,11 @@ function formatDayLabel(iso: string): string {
 }
 
 export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
+  attendantSession,
   onBackToClient,
   onLogout,
 }) => {
+  const ATTENDANT_SESSION = attendantSession ?? DEFAULT_ATTENDANT_SESSION;
   const [chats, setChats] = useState<ChatConversation[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string>('');
@@ -1154,7 +1158,7 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
 
   const handleAttachVehicleToChat = async (veh: Vehicle) => {
     if (!activeChat) return;
-    const label = `${veh.brand} ${veh.model} ${veh.year}${veh.plate ? ` · ${veh.plate}` : ''}`;
+    const label = formatVehicleLabel(veh);
     setChats((prev) =>
       prev.map((c) =>
         c.id === activeChat.id

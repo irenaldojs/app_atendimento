@@ -384,7 +384,13 @@ export async function runOrderStepAction(
 }
 
 export function findOrderCardMessageId(messages: ChatMessage[], orderCode: string): string | undefined {
-  return messages.find((m) => m.orderCardCode?.toLowerCase() === orderCode.toLowerCase())?.id;
+  const target = orderCode.toLowerCase();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].orderCardCode?.toLowerCase() === target) {
+      return messages[i].id;
+    }
+  }
+  return undefined;
 }
 
 export async function notifyNearDelivery(orderCode: string): Promise<OrderRecord> {

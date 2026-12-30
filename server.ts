@@ -4,7 +4,13 @@ import fs from 'fs';
 import https from 'https';
 import path from 'path';
 import {
-  authenticateUser,
+  authenticateAttendant,
+  authenticateOrRegisterClient,
+  createAuthSession,
+  getAttendantAuthStatus,
+  getAuthSession,
+  revokeAuthSession,
+  setupInitialAttendant,
   loadOrdersFromDb,
   saveOrderToDb,
   clearOrdersFromDb,
@@ -17,7 +23,6 @@ import {
   getMediaRecord,
   getUploadsDir,
   initDatabase,
-  listUsers,
   loadChatsFromDb,
   resetChatsInDb,
   saveChatToDb,
@@ -103,6 +108,11 @@ interface VehicleRecord {
   year: string;
   engine?: string;
   notes?: string;
+  hasAirConditioning?: boolean;
+  steering?: 'mecanica' | 'hidraulica' | 'eletrica';
+  transmission?: 'manual' | 'automatico' | 'cvt';
+  hasAbs?: boolean;
+  doors?: 2 | 4;
 }
 
 interface ChatMessageRecord {
@@ -885,7 +895,9 @@ function ensureOrderCard(
   messages: ChatMessageRecord[], chatId: string, order: OrderRecord
 ): ChatMessageRecord[] {
   const code = order.orderCode.toLowerCase();
-  const hasCard = messages.some((m) => m.orderCardCode?.toLowerCase() === code);
+  const hasCard = messages.some(
+    (m) => m.visibility !== 'attendant_only' && m.orderCardCode?.toLowerCase() === code
+  );
   const legacy = (m: ChatMessageRecord) =>
     m.id.startsWith('msg-ord-') && m.orderEvent?.orderCode.toLowerCase() === code && !m.payment;
   const card: ChatMessageRecord = {
@@ -1056,24 +1068,136 @@ async function startServer() {
   });
 
   // ==========================================================
-  // AUTH (SQLite users table)
+  // AUTH (/atendimento corporate attendants & / B2B/CPF clients)
   // ==========================================================
-  app.post('/api/auth/login', (req: Request, res: Response) => {
-    const body = req.body as { username?: string; password?: string };
-    if (!body?.username || !body?.password) {
-      res.status(400).json({ error: 'username e password são obrigatórios.' });
+  const extractBearerToken = (req: Request): string => {
+    const header = req.headers.authorization;
+    if (typeof header !== 'string') return '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    return match ? match[1].trim() : '';
+  };
+
+  app.get('/api/auth/attendant/status', (_req: Request, res: Response) => {
+    res.json(getAttendantAuthStatus());
+  });
+
+  app.post('/api/auth/attendant/setup', (req: Request, res: Response) => {
+    const body = req.body as {
+      username?: string;
+      name?: string;
+      password?: string;
+      branch?: string;
+    };
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const branch = typeof body?.branch === 'string' ? body.branch.trim() : undefined;
+
+    if (!username || !name) {
+      res.status(400).json({ error: 'Informe o nome e o usuário corporativo do atendente.' });
       return;
     }
-    const user = authenticateUser(body.username, body.password);
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Defina uma senha com pelo menos 6 caracteres.' });
+      return;
+    }
+
+    const user = setupInitialAttendant({ username, name, password, branch });
     if (!user) {
-      res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+      res.status(409).json({
+        error: 'O acesso corporativo já está configurado. Faça login com suas credenciais.',
+      });
+      return;
+    }
+
+    const authSession = createAuthSession(user);
+    res.status(201).json(authSession);
+  });
+
+  app.post('/api/auth/attendant/login', (req: Request, res: Response) => {
+    const body = req.body as { username?: string; password?: string };
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (!username || !password) {
+      res.status(400).json({ error: 'Usuário corporativo e senha são obrigatórios.' });
+      return;
+    }
+
+    const status = getAttendantAuthStatus();
+    if (status.requiresInitialSetup) {
+      res.status(409).json({
+        error: 'Configure a senha inicial do atendente antes de fazer login.',
+        requiresInitialSetup: true,
+      });
+      return;
+    }
+
+    const user = authenticateAttendant(username, password);
+    if (!user) {
+      res.status(401).json({ error: 'Usuário corporativo ou senha inválidos.' });
+      return;
+    }
+
+    const authSession = createAuthSession(user);
+    res.json(authSession);
+  });
+
+  app.post('/api/auth/client/login', (req: Request, res: Response) => {
+    const body = req.body as {
+      accountType?: 'b2c' | 'b2b';
+      document?: string;
+      phone?: string;
+      name?: string;
+      city?: string;
+      address?: string;
+      companyName?: string;
+      billedOrdersEnabled?: boolean;
+      branch?: string;
+      origin?: 'whatsapp' | 'instagram' | 'facebook' | 'direto';
+    };
+
+    const accountType = body?.accountType === 'b2b' ? 'b2b' : 'b2c';
+    const result = authenticateOrRegisterClient({
+      accountType,
+      document: typeof body?.document === 'string' ? body.document : '',
+      phone: typeof body?.phone === 'string' ? body.phone : '',
+      name: typeof body?.name === 'string' ? body.name : undefined,
+      city: typeof body?.city === 'string' ? body.city : undefined,
+      address: typeof body?.address === 'string' ? body.address : undefined,
+      companyName:
+        typeof body?.companyName === 'string' ? body.companyName : undefined,
+      billedOrdersEnabled: Boolean(body?.billedOrdersEnabled),
+      branch: typeof body?.branch === 'string' ? body.branch : undefined,
+      origin: body?.origin,
+    });
+
+    if (!result.user) {
+      res.status(result.needsRegistration ? 422 : 400).json({
+        error: result.error || 'Dados inválidos para acesso do cliente.',
+        needsRegistration: Boolean(result.needsRegistration),
+      });
+      return;
+    }
+
+    const authSession = createAuthSession(result.user);
+    res.json(authSession);
+  });
+
+  app.get('/api/auth/me', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    const user = getAuthSession(token);
+    if (!user) {
+      res.status(401).json({ error: 'Sessão inválida ou expirada.' });
       return;
     }
     res.json({ user });
   });
 
-  app.get('/api/auth/users', (_req: Request, res: Response) => {
-    res.json({ users: listUsers() });
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    revokeAuthSession(token);
+    res.json({ ok: true });
   });
 
   // ==========================================================
@@ -2103,6 +2227,24 @@ async function startServer() {
       year: body.year.trim(),
       engine: body.engine?.trim() || undefined,
       notes: body.notes?.trim() || undefined,
+      hasAirConditioning:
+        typeof body.hasAirConditioning === 'boolean'
+          ? body.hasAirConditioning
+          : undefined,
+      steering:
+        body.steering === 'mecanica' ||
+        body.steering === 'hidraulica' ||
+        body.steering === 'eletrica'
+          ? body.steering
+          : undefined,
+      transmission:
+        body.transmission === 'manual' ||
+        body.transmission === 'automatico' ||
+        body.transmission === 'cvt'
+          ? body.transmission
+          : undefined,
+      hasAbs: typeof body.hasAbs === 'boolean' ? body.hasAbs : undefined,
+      doors: body.doors === 2 || body.doors === 4 ? body.doors : undefined,
     };
     const next = [created, ...(vehiclesStore[uid] ?? [])];
     vehiclesStore[uid] = next;

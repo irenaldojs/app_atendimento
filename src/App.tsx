@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { AttendantDashboard } from './components/AttendantDashboard';
+import { AttendantLoginScreen } from './components/AttendantLoginScreen';
 import { ClientChatScreen } from './components/ClientChatScreen';
+import { logoutAuthSession } from './services/authApi';
 import {
   BRANCHES,
   clearSession,
@@ -10,31 +12,31 @@ import {
   normalizePhone,
   saveSession,
 } from './services/storage';
-import { EntryOrigin, UserSession } from './types/chat';
+import type { EntryOrigin, UserSession } from './types/chat';
+
+type AppRoute = 'client' | 'attendant';
 
 function parseUrlEntry(): {
-  mode: 'client' | 'attendant';
+  route: AppRoute;
   origin: EntryOrigin;
   whatsappPhone?: string;
   whatsappName?: string;
   whatsappCity?: string;
-  attendantPhone?: string;
 } {
   const params = new URLSearchParams(window.location.search);
-  const pathMatch = window.location.pathname.match(/^\/atendente\/([^/]+)\/?$/);
-  const rawAttendantPhone = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
-  const attendantDigits = normalizePhone(rawAttendantPhone);
-  const attendantPhone =
-    attendantDigits.length >= 10 ? formatPhoneDisplay(attendantDigits) : undefined;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const hash = window.location.hash;
+  const rawMode = (params.get('modo') || params.get('view') || '').toLowerCase();
 
-  const rawMode = params.get('modo') || params.get('view');
-  const mode =
-    attendantPhone ||
-    rawMode === 'atendente' ||
-    window.location.pathname === '/atendente' ||
-    window.location.hash === '#/atendente'
-      ? 'attendant'
-      : 'client';
+  const isAttendantRoute =
+    pathname === '/atendimento' ||
+    pathname.startsWith('/atendimento/') ||
+    pathname === '/atendente' ||
+    pathname.startsWith('/atendente/') ||
+    hash === '#/atendimento' ||
+    hash === '#/atendente' ||
+    rawMode === 'atendimento' ||
+    rawMode === 'atendente';
 
   const rawOrigin = (
     params.get('origem') ||
@@ -56,44 +58,32 @@ function parseUrlEntry(): {
   const digits = normalizePhone(rawPhone);
 
   return {
-    mode,
+    route: isAttendantRoute ? 'attendant' : 'client',
     origin,
     whatsappPhone:
-      origin === 'whatsapp' && digits.length >= 10
+      !isAttendantRoute && origin === 'whatsapp' && digits.length >= 10
         ? formatPhoneDisplay(digits)
         : undefined,
     whatsappName: params.get('nome') || params.get('name') || undefined,
     whatsappCity: params.get('cidade') || params.get('city') || undefined,
-    attendantPhone,
   };
 }
 
 export default function App() {
   const initialUrl = parseUrlEntry();
 
-  const [viewMode, setViewMode] = useState<'client' | 'attendant'>(
-    initialUrl.mode
-  );
+  const [route, setRoute] = useState<AppRoute>(initialUrl.route);
   const [entryOrigin, setEntryOrigin] = useState<EntryOrigin>(initialUrl.origin);
-  const [session, setSession] = useState<UserSession | null>(() => {
-    if (initialUrl.mode === 'attendant') {
-      const phone = initialUrl.attendantPhone || '(11) 99999-0001';
-      const digits = normalizePhone(phone);
-      const uid = `uid_atendente_${digits}`;
-      const attendantSession: UserSession = {
-        id: uid,
-        uid,
-        name: initialUrl.attendantPhone || 'Marcos Oliveira',
-        contact: phone,
-        profileType: 'attendant',
-        isAnonymous: false,
-        origin: 'direto',
-        branch: BRANCHES[0],
-        loggedInAt: new Date().toISOString(),
-      };
-      saveSession(attendantSession);
-      return attendantSession;
-    }
+
+  // Corporate attendant session is kept strictly in React memory (never localStorage/sessionStorage)
+  const [attendantSession, setAttendantSession] = useState<UserSession | null>(
+    null
+  );
+  const [attendantToken, setAttendantToken] = useState<string | null>(null);
+
+  // Client session (B2B / CPF)
+  const [clientToken, setClientToken] = useState<string | null>(null);
+  const [clientSession, setClientSession] = useState<UserSession | null>(() => {
     if (initialUrl.whatsappPhone) {
       const uid = generateUidFromPhone(initialUrl.whatsappPhone);
       const waSession: UserSession = {
@@ -114,67 +104,93 @@ export default function App() {
     return loadSession();
   });
 
-  const isEmployee = (s: UserSession | null) => s?.profileType === 'attendant';
-
+  // Normalize canonical URLs: /atendimento for attendants, / for clients
   useEffect(() => {
-    if (isEmployee(session)) {
-      if (viewMode !== 'attendant') {
-        setViewMode('attendant');
+    if (route === 'attendant') {
+      if (window.location.pathname !== '/atendimento' || window.location.hash) {
+        window.history.replaceState(null, '', '/atendimento');
       }
-      const digits = normalizePhone(session?.contact || '');
-      const targetPath = digits.length >= 10 ? `/atendente/${digits}` : '/atendente';
-      if (window.location.pathname !== targetPath) {
-        window.history.replaceState(null, '', targetPath);
-      }
-    } else {
-      if (viewMode === 'attendant') {
-        setViewMode('client');
-      }
-      if (
-        window.location.pathname.startsWith('/atendente') ||
-        window.location.hash === '#/atendente'
-      ) {
-        window.history.replaceState(null, '', '/#/cliente');
-      }
+    } else if (
+      window.location.pathname !== '/' ||
+      window.location.hash === '#/cliente' ||
+      window.location.hash === '#/atendente' ||
+      window.location.hash === '#/atendimento'
+    ) {
+      const search = window.location.search || '';
+      window.history.replaceState(null, '', `/${search}`);
     }
-  }, [session, viewMode]);
+  }, [route]);
 
+  // Sync browser back/forward navigation
   useEffect(() => {
-    const handleHashChange = () => {
-      if (window.location.hash === '#/atendente') {
-        if (isEmployee(session)) {
-          setViewMode('attendant');
-        } else {
-          setViewMode('client');
-          window.history.replaceState(null, '', '/#/cliente');
-        }
-      } else if (window.location.hash === '#/cliente') {
-        setViewMode('client');
-      }
+    const handlePopState = () => {
+      const parsed = parseUrlEntry();
+      setRoute(parsed.route);
     };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [session]);
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handlePopState);
+    };
+  }, []);
 
-  const handleStartSession = (newSession: UserSession) => {
-    saveSession(newSession);
-    setSession(newSession);
-    if (isEmployee(newSession)) {
-      setViewMode('attendant');
-      const digits = normalizePhone(newSession.contact || '');
-      const targetPath = digits.length >= 10 ? `/atendente/${digits}` : '/atendente';
-      window.history.replaceState(null, '', targetPath);
-    } else {
-      setViewMode('client');
-      window.history.replaceState(null, '', '/#/cliente');
+  const navigateToAttendimento = () => {
+    if (window.location.pathname !== '/atendimento') {
+      window.history.pushState(null, '', '/atendimento');
     }
+    setRoute('attendant');
   };
 
-  const handleLogout = () => {
+  const navigateToClient = () => {
+    if (window.location.pathname !== '/') {
+      window.history.pushState(null, '', '/');
+    }
+    setRoute('client');
+  };
+
+  const handleClientStartSession = (newSession: UserSession, token?: string) => {
+    if (newSession.profileType === 'attendant') {
+      navigateToAttendimento();
+      return;
+    }
+    saveSession(newSession);
+    setClientSession(newSession);
+    if (token) setClientToken(token);
+    if (window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
+    }
+    setRoute('client');
+  };
+
+  const handleClientLogout = () => {
+    void logoutAuthSession(clientToken);
+    setClientToken(null);
     clearSession();
-    setSession(null);
-    setViewMode('client');
-    window.history.replaceState(null, '', '/#/cliente');
+    setClientSession(null);
+    if (window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
+    }
+    setRoute('client');
+  };
+
+  const handleAttendantAuthenticated = (user: UserSession, token: string) => {
+    setAttendantSession(user);
+    setAttendantToken(token);
+    if (window.location.pathname !== '/atendimento') {
+      window.history.replaceState(null, '', '/atendimento');
+    }
+    setRoute('attendant');
+  };
+
+  const handleAttendantLogout = () => {
+    void logoutAuthSession(attendantToken);
+    setAttendantToken(null);
+    setAttendantSession(null);
+    if (window.location.pathname !== '/atendimento') {
+      window.history.replaceState(null, '', '/atendimento');
+    }
+    setRoute('attendant');
   };
 
   const handleSimulateOriginLink = (origin: EntryOrigin) => {
@@ -194,48 +210,39 @@ export default function App() {
         loggedInAt: new Date().toISOString(),
       };
       saveSession(waSession);
-      setSession(waSession);
+      setClientSession(waSession);
     } else {
       clearSession();
-      setSession(null);
+      setClientSession(null);
     }
   };
 
-  if (viewMode === 'attendant') {
+  if (route === 'attendant') {
+    if (!attendantSession || !attendantToken) {
+      return (
+        <AttendantLoginScreen
+          onAuthenticated={handleAttendantAuthenticated}
+          onGoToClient={navigateToClient}
+        />
+      );
+    }
+
     return (
       <AttendantDashboard
-        onBackToClient={() => {
-          setViewMode('client');
-          window.history.replaceState(null, '', '#/cliente');
-        }}
-        onLogout={handleLogout}
+        attendantSession={attendantSession}
+        onBackToClient={navigateToClient}
+        onLogout={handleAttendantLogout}
       />
     );
   }
 
   return (
     <ClientChatScreen
-      session={session}
+      session={clientSession}
       entryOrigin={entryOrigin}
-      onStartSession={handleStartSession}
-      onLogout={handleLogout}
-      onOpenAttendant={() => {
-        const attendantSession: UserSession = {
-          id: 'uid_atendente_11999990001',
-          uid: 'uid_atendente_11999990001',
-          name: 'Marcos Oliveira',
-          contact: '(11) 99999-0001',
-          profileType: 'attendant',
-          isAnonymous: false,
-          origin: 'direto',
-          branch: BRANCHES[0],
-          loggedInAt: new Date().toISOString(),
-        };
-        saveSession(attendantSession);
-        setSession(attendantSession);
-        setViewMode('attendant');
-        window.history.replaceState(null, '', '/atendente');
-      }}
+      onStartSession={handleClientStartSession}
+      onLogout={handleClientLogout}
+      onOpenAttendant={navigateToAttendimento}
       onSimulateOriginLink={handleSimulateOriginLink}
     />
   );

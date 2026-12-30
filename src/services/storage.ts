@@ -27,6 +27,29 @@ export function formatPhoneDisplay(raw: string): string {
   return raw.trim();
 }
 
+export function normalizeDocument(raw: string): string {
+  return raw.replace(/\D/g, '');
+}
+
+export function formatCpfInput(raw: string): string {
+  const d = normalizeDocument(raw).slice(0, 11);
+  if (d.length <= 3) return d;
+  if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`;
+  if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`;
+  return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+}
+
+export function formatCnpjInput(raw: string): string {
+  const d = normalizeDocument(raw).slice(0, 14);
+  if (d.length <= 2) return d;
+  if (d.length <= 5) return `${d.slice(0, 2)}.${d.slice(2)}`;
+  if (d.length <= 8) return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5)}`;
+  if (d.length <= 12) {
+    return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8)}`;
+  }
+  return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+}
+
 export function generateUidFromPhone(phone: string): string {
   const digits = normalizePhone(phone);
   return digits ? `uid_${digits}` : `uid_${Date.now()}`;
@@ -36,13 +59,22 @@ export function loadSession(): UserSession | null {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as UserSession;
+    const parsed = JSON.parse(raw) as UserSession;
+    // Never restore corporate attendant sessions from browser storage
+    if (parsed?.profileType === 'attendant') {
+      sessionStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
 }
 
 export function saveSession(session: UserSession): void {
+  if (session.profileType === 'attendant') {
+    return;
+  }
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 

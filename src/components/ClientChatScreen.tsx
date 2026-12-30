@@ -21,7 +21,6 @@ import {
   Paperclip,
   PencilLine,
   Phone,
-  Plus,
   Send,
   ShoppingBag,
   Square,
@@ -73,16 +72,22 @@ import {
 } from '../types/chat';
 import { compressImageToMax1MB } from '../services/imageOptimization';
 import { MAX_IMAGE_BYTES } from '../shared/mediaLimits';
+import {
+  formatVehicleFeatures,
+  formatVehicleLabel,
+} from '../data/vehicleCatalog';
 import { ClientLoginModal } from './ClientLoginModal';
+import { ClientLoginScreen } from './ClientLoginScreen';
 import { ClientOrdersView, OrderContextActionType } from './ClientOrdersView';
 import { OrderChatCard } from './OrderChatCard';
 import { PaymentCard } from './PaymentCard';
 import { QuoteCard } from './QuoteCard';
+import { VehicleForm } from './VehicleForm';
 
 interface ClientChatScreenProps {
   session: UserSession | null;
   entryOrigin: EntryOrigin;
-  onStartSession: (session: UserSession) => void;
+  onStartSession: (session: UserSession, token?: string) => void;
   onLogout: () => void;
   onOpenAttendant: () => void;
   onSimulateOriginLink: (origin: EntryOrigin) => void;
@@ -165,20 +170,17 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const [botTypingAuthor, setBotTypingAuthor] = useState<string | null>(null);
   const [remoteTypingAuthor, setRemoteTypingAuthor] = useState<string | null>(null);
 
-  // Phone Gate state (for social media / non-WhatsApp links before opening chat)
-  const [phoneInput, setPhoneInput] = useState('');
-  const [phoneError, setPhoneError] = useState('');
-
   // Login modal, View toggle & Garage drawer
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [showGarageDrawer, setShowGarageDrawer] = useState(false);
   const [clientView, setClientView] = useState<'chat' | 'orders'>('chat');
+  const [hasUnreadOrderUpdate, setHasUnreadOrderUpdate] = useState(false);
+  const lastSeenOrderSignaturesRef = useRef<Record<string, string> | null>(null);
   const [attachedOrderContext, setAttachedOrderContext] =
     useState<OrderRecord | null>(null);
-  const [newPlate, setNewPlate] = useState('');
-  const [newBrand, setNewBrand] = useState('');
-  const [newModel, setNewModel] = useState('');
-  const [newYear, setNewYear] = useState('');
+  const [showInlineVehicleForm, setShowInlineVehicleForm] = useState(false);
+  const [savingInlineVehicle, setSavingInlineVehicle] = useState(false);
+  const [savingGarageVehicle, setSavingGarageVehicle] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [mediaNotice, setMediaNotice] = useState('');
@@ -374,31 +376,6 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       timersRef.current.forEach((id) => window.clearTimeout(id));
     };
   }, []);
-
-  const handlePhoneGateSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const digits = normalizePhone(phoneInput);
-    if (digits.length < 10) {
-      setPhoneError('Digite um número de telefone com DDD (ex.: 11 98765-4321).');
-      return;
-    }
-
-    const formatted = formatPhoneDisplay(phoneInput);
-    const uid = generateUidFromPhone(formatted);
-
-    onStartSession({
-      id: uid,
-      uid,
-      name: formatted,
-      contact: formatted,
-      profileType: 'anon',
-      isAnonymous: true,
-      origin: entryOrigin,
-      branch: BRANCHES[0],
-      loggedInAt: new Date().toISOString(),
-    });
-    setPhoneError('');
-  };
 
   const sendMessage = async (
     text: string,
@@ -698,6 +675,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   const handleSwitchRoute = async (route: ClientRoute) => {
     setClientView('chat');
     setAttachedOrderContext(null);
+    setShowInlineVehicleForm(false);
     if (!session || !activeChat) return;
 
     const now = new Date().toISOString();
@@ -1432,6 +1410,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         author: 'attendant',
         authorName: attendantName,
         text: `Pagamento confirmado via ${methodLabel}! Pedido ${payment.orderCode} (Comprovante ${details.transactionId}) liberado na ${patched.chat.branch}.\nEntrega / Retirada: ${deliveryLabel}.`,
+        orderCardCode: payment.orderCode,
         timestamp: now,
         quickReplies: [
           { id: 'qr-ap-orc', label: 'Novo orçamento', value: 'Novo orçamento' },
@@ -1465,25 +1444,70 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     }
   };
 
-  const handleAddVehicle = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!session || !newBrand.trim() || !newModel.trim() || !newYear.trim()) {
-      return;
-    }
+  const handleAddVehicle = async (vehicle: Omit<Vehicle, 'id'>) => {
+    if (!session) return;
+    setSavingGarageVehicle(true);
     try {
-      const next = await addVehicleOnServer(session.uid, {
-        plate: newPlate.trim() ? newPlate.trim().toUpperCase() : undefined,
-        brand: newBrand.trim(),
-        model: newModel.trim(),
-        year: newYear.trim(),
-      });
+      const next = await addVehicleOnServer(session.uid, vehicle);
       setVehicles(next);
-      setNewPlate('');
-      setNewBrand('');
-      setNewModel('');
-      setNewYear('');
     } catch {
-      // ignore transient error
+      setMediaNotice('Não foi possível salvar o veículo na garagem.');
+    } finally {
+      setSavingGarageVehicle(false);
+    }
+  };
+
+  const handleSubmitInlineVehicle = async (vehicle: Omit<Vehicle, 'id'>) => {
+    if (!session || !activeChat) return;
+    setSavingInlineVehicle(true);
+    try {
+      const savedVehicles = await addVehicleOnServer(session.uid, vehicle);
+      setVehicles(savedVehicles);
+      const created = savedVehicles[0];
+      const fullLabel = formatVehicleLabel(created ?? vehicle);
+
+      const now = new Date().toISOString();
+      const senderLabel = session.isAnonymous
+        ? formatPhoneDisplay(session.contact)
+        : session.name;
+
+      const clientMsg: ChatMessage = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        chatId: activeChat.id,
+        author: 'client',
+        authorName: senderLabel,
+        text: `Veículo informado: ${fullLabel}`,
+        visibility: 'client_only',
+        timestamp: now,
+      };
+
+      const botMsg: ChatMessage = {
+        id: `msg-${Date.now() + 1}-${Math.random().toString(36).slice(2, 6)}`,
+        chatId: activeChat.id,
+        author: 'bot',
+        authorName: 'Assistente RotaPeças',
+        text: 'Veículo salvo na garagem e selecionado! Agora envie a lista de peças que precisa cotar. Inclua códigos, quantidades ou detalhes se souber.',
+        timestamp: new Date(Date.now() + 20).toISOString(),
+      };
+
+      await appendChatMessage(activeChat.id, clientMsg, undefined, true);
+      const savedBot = await appendChatMessage(activeChat.id, botMsg, {
+        category: 'orcamento',
+        status: 'bot',
+        botStage: 'quote_parts',
+        vehicleId: created?.id ?? '',
+        vehicleLabel: fullLabel,
+      });
+      setActiveChat(savedBot.chat);
+      setShowInlineVehicleForm(false);
+      window.setTimeout(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        composerRef.current?.focus();
+      }, 80);
+    } catch {
+      setMediaNotice('Não foi possível salvar o veículo. Tente novamente.');
+    } finally {
+      setSavingInlineVehicle(false);
     }
   };
 
@@ -1518,25 +1542,118 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       !activeChat.isLocked
   );
 
-  const clientVisibleMessages = activeChat
+  const customerOrdersKey = customerOrders
+    .map(
+      (o) =>
+        `${o.orderCode}:${o.stage}:${o.paymentStatus}:${o.deliveryNearbyAt ?? ''}`
+    )
+    .join('|');
+
+  useEffect(() => {
+    const nextMap: Record<string, string> = {};
+    for (const o of customerOrders) {
+      nextMap[o.orderCode] = `${o.stage}:${o.paymentStatus}:${o.deliveryNearbyAt ?? ''}`;
+    }
+
+    if (lastSeenOrderSignaturesRef.current === null) {
+      lastSeenOrderSignaturesRef.current = nextMap;
+      return;
+    }
+
+    if (clientView === 'orders') {
+      lastSeenOrderSignaturesRef.current = nextMap;
+      setHasUnreadOrderUpdate(false);
+      return;
+    }
+
+    const prevMap = lastSeenOrderSignaturesRef.current;
+    const changed = Object.entries(nextMap).some(
+      ([code, sig]) => prevMap[code] !== sig
+    );
+    if (changed) {
+      setHasUnreadOrderUpdate(true);
+      lastSeenOrderSignaturesRef.current = nextMap;
+    }
+  }, [customerOrdersKey, clientView]);
+
+  const rawClientVisibleMessages = activeChat
     ? activeChat.messages.filter((m) => m.visibility !== 'attendant_only')
     : [];
+
+  const pendingPaymentMessages = rawClientVisibleMessages.filter((m) => {
+    if (!m.payment) return false;
+    if (m.payment.status !== 'aguardando') return false;
+    const matchingOrder = chatOrders.find(
+      (o) => o.orderCode.toLowerCase() === m.payment!.orderCode.toLowerCase()
+    );
+    if (
+      matchingOrder &&
+      (matchingOrder.paymentStatus === 'pago' ||
+        matchingOrder.stage === 'cancelado')
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  // Dedicated payment messages are either rendered at the bottom with priority
+  // while awaiting payment, or hidden once payment is confirmed so order status continues cleanly.
+  const baseClientVisibleMessages = rawClientVisibleMessages.filter(
+    (m) => !m.payment
+  );
 
   const orderCardsByMessageId = new Map<string, OrderRecord[]>();
   const unattachedOrders: OrderRecord[] = [];
 
   if (activeChat && chatOrders.length > 0) {
     for (const ord of chatOrders) {
-      const anchorMsgId = findOrderCardMessageId(clientVisibleMessages, ord.orderCode);
+      const codeLower = ord.orderCode.toLowerCase();
+      let anchorMsgId = findOrderCardMessageId(
+        baseClientVisibleMessages,
+        ord.orderCode
+      );
+
+      // For paid/completed orders that don't have an explicit orderCardCode yet,
+      // anchor them to the last client-visible message mentioning that order code
+      // so they stay in chat history instead of sticking to the bottom.
+      const isOrderPaidOrSettled =
+        ord.paymentStatus === 'pago' ||
+        ord.paymentMethod === 'dinheiro' ||
+        ord.paymentMethod === 'faturado' ||
+        ord.stage === 'entregue' ||
+        ord.stage === 'cancelado';
+
+      if (!anchorMsgId && isOrderPaidOrSettled) {
+        for (let i = baseClientVisibleMessages.length - 1; i >= 0; i--) {
+          if (
+            baseClientVisibleMessages[i].text.toLowerCase().includes(codeLower)
+          ) {
+            anchorMsgId = baseClientVisibleMessages[i].id;
+            break;
+          }
+        }
+      }
+
       if (anchorMsgId) {
         const list = orderCardsByMessageId.get(anchorMsgId) ?? [];
         list.push(ord);
         orderCardsByMessageId.set(anchorMsgId, list);
-      } else {
+      } else if (!isOrderPaidOrSettled) {
+        // Only unpaid orders waiting for checkout may fall back to the bottom strip;
+        // once paid, status stays in chat history + Pedidos tab notification.
         unattachedOrders.push(ord);
       }
     }
   }
+
+  // Hide superseded placeholder "msg-order-card-..." messages once the order card
+  // has moved to a newer confirmation message.
+  const clientVisibleMessages = baseClientVisibleMessages.filter((m) => {
+    if (m.id.startsWith('msg-order-card-') && m.orderCardCode) {
+      return (orderCardsByMessageId.get(m.id)?.length ?? 0) > 0;
+    }
+    return true;
+  });
 
   return (
     <div className="h-dvh flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
@@ -1570,7 +1687,13 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
             <button
               type="button"
               onClick={() =>
-                setClientView((prev) => (prev === 'orders' ? 'chat' : 'orders'))
+                setClientView((prev) => {
+                  const next = prev === 'orders' ? 'chat' : 'orders';
+                  if (next === 'orders') {
+                    setHasUnreadOrderUpdate(false);
+                  }
+                  return next;
+                })
               }
               aria-label={
                 clientView === 'orders'
@@ -1580,11 +1703,15 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
               title={
                 clientView === 'orders'
                   ? 'Voltar ao chat'
+                  : hasUnreadOrderUpdate
+                  ? 'Atualização disponível nos seus pedidos'
                   : 'Ver lista de pedidos'
               }
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors min-h-[40px] cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors min-h-[40px] cursor-pointer whitespace-nowrap shrink-0 ${
                 clientView === 'orders'
                   ? 'bg-slate-900 hover:bg-slate-800 border-slate-900 text-white'
+                  : hasUnreadOrderUpdate
+                  ? 'bg-amber-100 hover:bg-amber-200/80 border-amber-500 text-amber-950 shadow-xs'
                   : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
               }`}
             >
@@ -1598,9 +1725,21 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                   <Package className="w-3.5 h-3.5 shrink-0" />
                   <span>Pedidos</span>
                   {activeOrdersCount > 0 && (
-                    <span className="font-mono text-[11px] font-bold text-amber-800 tabular-nums">
+                    <span
+                      className={`min-w-[18px] h-[18px] px-1 rounded-full font-mono text-[10px] font-bold tabular-nums inline-flex items-center justify-center ${
+                        hasUnreadOrderUpdate
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-500 text-white'
+                      }`}
+                    >
                       {activeOrdersCount}
                     </span>
+                  )}
+                  {hasUnreadOrderUpdate && (
+                    <span
+                      aria-label="Nova atualização de pedido"
+                      className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-600 ring-2 ring-white"
+                    />
                   )}
                 </>
               )}
@@ -1668,102 +1807,19 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 min-h-0 flex flex-col items-center justify-center sm:p-4 lg:p-6 overflow-hidden">
-        {!session || !activeChat ? (
-          <div className="w-full max-w-md mx-auto p-4 sm:p-0">
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 shadow-sm space-y-5">
-              <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-amber-700">
-                  {ORIGIN_MESSAGE[entryOrigin]}
-                </p>
-                <h1 className="font-display text-xl font-bold text-slate-900">
-                  Informe seu telefone para abrir o chat
-                </h1>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Seu número identifica seu atendimento na memória do servidor e
-                  sincroniza ao vivo com a tela do atendente.
-                </p>
-              </div>
-
-              <form onSubmit={handlePhoneGateSubmit} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="gate-phone"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
-                  >
-                    Telefone / WhatsApp (obrigatório)
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="gate-phone"
-                      type="tel"
-                      value={phoneInput}
-                      onChange={(e) => {
-                        setPhoneInput(e.target.value);
-                        setPhoneError('');
-                      }}
-                      placeholder="(11) 98765-4321"
-                      className="w-full h-12 pl-10 pr-3.5 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                      autoFocus
-                    />
-                  </div>
-                </div>
-
-                {phoneError && (
-                  <p className="text-xs font-medium text-red-600" role="alert">
-                    {phoneError}
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full h-12 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <span>Iniciar chat</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setShowLoginModal(true)}
-                  className="font-semibold text-slate-900 hover:underline cursor-pointer"
-                >
-                  Fazer login com nome e cidade
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenAttendant}
-                  className="inline-flex items-center gap-1 font-semibold text-amber-800 hover:underline cursor-pointer"
-                >
-                  <Headset className="w-3.5 h-3.5" />
-                  <span>Painel Atendente</span>
-                </button>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 space-y-2">
-                <div className="text-[11px] font-medium text-slate-500">
-                  Simular entrada por link de campanha:
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onSimulateOriginLink('whatsapp')}
-                    className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-lg cursor-pointer"
-                  >
-                    Link do WhatsApp
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSimulateOriginLink('instagram')}
-                    className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 rounded-lg cursor-pointer"
-                  >
-                    Link do Instagram
-                  </button>
-                </div>
-              </div>
-            </div>
+        {!session ? (
+          <ClientLoginScreen
+            entryOrigin={entryOrigin}
+            originMessage={ORIGIN_MESSAGE[entryOrigin]}
+            onAuthenticated={(loggedSession, token) =>
+              onStartSession(loggedSession, token)
+            }
+            onGoToAttendant={onOpenAttendant}
+            onSimulateOriginLink={onSimulateOriginLink}
+          />
+        ) : !activeChat ? (
+          <div className="w-full max-w-md mx-auto p-6 text-center text-sm text-slate-600">
+            Abrindo seu atendimento...
           </div>
         ) : clientView === 'orders' ? (
           <ClientOrdersView
@@ -1969,6 +2025,20 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                                 key={qr.id}
                                 type="button"
                                 onClick={() => {
+                                  if (qr.value === '__INLINE_ADD_VEHICLE__') {
+                                    setShowInlineVehicleForm((prev) => {
+                                      const next = !prev;
+                                      if (next) {
+                                        window.setTimeout(() => {
+                                          messagesEndRef.current?.scrollIntoView({
+                                            behavior: 'smooth',
+                                          });
+                                        }, 60);
+                                      }
+                                      return next;
+                                    });
+                                    return;
+                                  }
                                   if (qr.value === '__OPEN_REGISTER__') {
                                     setShowLoginModal(true);
                                     return;
@@ -1993,13 +2063,21 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                                     void handleQuoteAction(qMsgId, 'aprovado');
                                     return;
                                   }
+                                  setShowInlineVehicleForm(false);
                                   if (qr.value.startsWith('__FLOW__:')) {
                                     void sendMessage(qr.label, undefined, undefined, undefined, undefined, qr.value);
                                   } else {
                                     void sendMessage(qr.value);
                                   }
                                 }}
-                                className="min-h-[40px] px-3.5 py-2 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-400 text-slate-800 text-xs font-medium rounded-xl transition-colors cursor-pointer"
+                                className={`min-h-[40px] px-3.5 py-2 border text-xs font-medium rounded-xl transition-colors cursor-pointer ${
+                                  qr.value === '__INLINE_ADD_VEHICLE__' &&
+                                  showInlineVehicleForm
+                                    ? 'bg-slate-900 border-slate-900 text-white font-semibold'
+                                    : qr.value === '__INLINE_ADD_VEHICLE__'
+                                      ? 'bg-amber-50 hover:bg-amber-100 border-amber-400 text-amber-950 font-semibold'
+                                      : 'bg-white hover:bg-amber-50 border-slate-200 hover:border-amber-400 text-slate-800'
+                                }`}
                               >
                                 {qr.label}
                               </button>
@@ -2010,6 +2088,29 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                   </React.Fragment>
                 );
               })}
+
+              {activeChat &&
+                !typingAuthor &&
+                ((activeChat.botStage === 'quote_vehicle' &&
+                  showInlineVehicleForm) ||
+                  activeChat.botStage === 'quote_vehicle_details') && (
+                  <div className="flex flex-col items-start">
+                    <div className="w-full max-w-[95%] sm:max-w-[440px] rounded-2xl bg-white p-1.5 border border-slate-300 shadow-sm">
+                      <VehicleForm
+                        title="Informar veículo"
+                        submitLabel="Salvar e usar no orçamento"
+                        submitting={savingInlineVehicle}
+                        onSubmit={handleSubmitInlineVehicle}
+                        onCancel={
+                          activeChat.botStage === 'quote_vehicle'
+                            ? () => setShowInlineVehicleForm(false)
+                            : undefined
+                        }
+                        className="border-0 bg-slate-50/70"
+                      />
+                    </div>
+                  </div>
+                )}
 
               {typingAuthor && (
                 <div className="flex flex-col items-start" aria-live="polite">
@@ -2062,6 +2163,39 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                       order={ord}
                       onOrderUpdated={(u) => void handleOrderUpdated(u)}
                     />
+                  </div>
+                </div>
+              ))}
+
+              {/* Priority Pending Payment Cards (Pix / Credit Card) always shown below order status until confirmed */}
+              {pendingPaymentMessages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className="flex flex-col items-start"
+                >
+                  <div className="text-[11px] text-slate-700 mb-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300/80 flex items-center gap-1.5 shadow-2xs">
+                    <span className="font-semibold text-amber-900">
+                      {msg.authorName}
+                    </span>
+                    <span className="text-amber-400" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-mono text-[10px] text-amber-800 tabular-nums">
+                      {formatTime(msg.timestamp)}
+                    </span>
+                  </div>
+                  <div className="w-full max-w-[95%] sm:max-w-[85%] rounded-2xl rounded-bl-sm px-4 py-3 text-sm leading-relaxed bg-white border-2 border-amber-400 text-slate-900 shadow-sm">
+                    <p className="whitespace-pre-wrap break-words font-medium text-slate-900">
+                      {msg.text}
+                    </p>
+                    {msg.payment && (
+                      <PaymentCard
+                        payment={msg.payment}
+                        onConfirmPayment={(details) =>
+                          void handleConfirmPayment(msg.id, details)
+                        }
+                      />
+                    )}
                   </div>
                 </div>
               ))}
@@ -2283,8 +2417,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
           initialSession={session}
           entryOrigin={entryOrigin}
           onClose={() => setShowLoginModal(false)}
-          onConfirmLogin={(loggedSession) => {
-            onStartSession(loggedSession);
+          onConfirmLogin={(loggedSession, token) => {
+            onStartSession(loggedSession, token);
             setShowLoginModal(false);
           }}
         />
@@ -2315,56 +2449,12 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
             </div>
 
             <div className="p-4 space-y-4 overflow-y-auto flex-1">
-              <form
-                onSubmit={(e) => void handleAddVehicle(e)}
-                className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5"
-              >
-                <div className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Adicionar veículo</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Placa (opcional)"
-                    value={newPlate}
-                    onChange={(e) => setNewPlate(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-lg font-mono uppercase"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Ano"
-                    value={newYear}
-                    onChange={(e) => setNewYear(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-lg tabular-nums"
-                    required
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Marca"
-                    value={newBrand}
-                    onChange={(e) => setNewBrand(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-lg"
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="Modelo"
-                    value={newModel}
-                    onChange={(e) => setNewModel(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-lg"
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="w-full h-9 bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                >
-                  Salvar veículo
-                </button>
-              </form>
+              <VehicleForm
+                title="Adicionar veículo"
+                submitLabel="Salvar veículo"
+                submitting={savingGarageVehicle}
+                onSubmit={handleAddVehicle}
+              />
 
               <div className="space-y-2">
                 {vehicles.length === 0 ? (
@@ -2372,34 +2462,48 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
                     Nenhum veículo salvo ainda.
                   </p>
                 ) : (
-                  vehicles.map((v) => (
-                    <div
-                      key={v.id}
-                      className="p-3 border border-slate-200 rounded-xl bg-white flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 truncate">
-                          {v.brand} {v.model}
-                        </div>
-                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {v.plate ? `${v.plate} · ` : ''}
-                          {v.year}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void sendMessage(
-                            `Quero um orçamento para o veículo ${v.brand} ${v.model} ${v.year}${v.plate ? ` (${v.plate})` : ''}.`
-                          );
-                          setShowGarageDrawer(false);
-                        }}
-                        className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-medium rounded-lg shrink-0 cursor-pointer"
+                  vehicles.map((v) => {
+                    const features = formatVehicleFeatures(v);
+                    return (
+                      <div
+                        key={v.id}
+                        className="p-3 border border-slate-200 rounded-xl bg-white flex items-start justify-between gap-2"
                       >
-                        Cotar peça
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-semibold text-slate-900 truncate">
+                            {v.brand} {v.model}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                            {v.plate ? `${v.plate} · ` : ''}
+                            {v.year}
+                            {v.engine ? ` · ${v.engine}` : ''}
+                          </div>
+                          {features.length > 0 && (
+                            <div className="text-[11px] text-slate-600 leading-snug pt-0.5">
+                              {features.join(' · ')}
+                            </div>
+                          )}
+                          {v.notes && (
+                            <div className="text-[11px] text-slate-500 leading-snug">
+                              {v.notes}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void sendMessage(
+                              `Quero um orçamento para o veículo ${formatVehicleLabel(v)}.`
+                            );
+                            setShowGarageDrawer(false);
+                          }}
+                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-medium rounded-lg shrink-0 cursor-pointer"
+                        >
+                          Cotar peça
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>

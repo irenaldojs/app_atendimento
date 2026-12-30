@@ -1,3 +1,4 @@
+import { formatVehicleLabel, formatVehicleShortLabel } from '../data/vehicleCatalog';
 import type { BotStage, ChatConversation, OrderRecord, QuickReplyOption, Vehicle } from '../types/chat';
 import type { ClientRoute, SimulatedReplyResult } from './botSimulator';
 import { STAGE_LABEL_MAP } from './ordersApi';
@@ -121,11 +122,27 @@ export function guidedRoute(
   route: ClientRoute, chat: ChatConversation, vehicles: Vehicle[], orders: OrderRecord[]
 ): SimulatedReplyResult | undefined {
   if (route === 'novo_orcamento') {
-    return message(chat, 'Escolha um veículo da sua garagem, cadastre um novo ou continue sem veículo.', 'quote_vehicle', [
-      ...vehicles.map((v) => reply('vehicle-' + v.id, [v.brand, v.model, v.year, v.plate].filter(Boolean).join(' · '), 'vehicle:' + v.id)),
-      reply('vehicle-new', 'Cadastrar novo veículo', 'vehicle-new'),
-      reply('vehicle-none', 'Sem veículo', 'vehicle-none'),
-    ], { nextCategory: 'orcamento', nextTitle: 'Novo orçamento', nextSelection: '' });
+    return message(
+      chat,
+      'Selecione uma opção de veículo para o orçamento:',
+      'quote_vehicle',
+      [
+        reply('vehicle-none', '1 - Sem informar veículo', 'vehicle-none'),
+        {
+          id: 'vehicle-new',
+          label: '2 - Informar veículo',
+          value: '__INLINE_ADD_VEHICLE__',
+        },
+        ...vehicles.map((v, idx) =>
+          reply(
+            'vehicle-' + v.id,
+            `${idx + 3} - ${formatVehicleShortLabel(v)}`,
+            'vehicle:' + v.id
+          )
+        ),
+      ],
+      { nextCategory: 'orcamento', nextTitle: 'Novo orçamento', nextSelection: '' }
+    );
   }
   if (route === 'efetuar_pedido') {
     const quotes = recentSavedQuotes(chat);
@@ -199,15 +216,50 @@ export function guidedReply(
   if (stage === 'order_code') return guidedRoute('status_pedido', chat, vehicles, orders);
 
   if (stage === 'quote_vehicle') {
-    if (command === 'vehicle-new') {
-      return message(chat, 'Informe marca, modelo e ano separados por vírgulas. A placa é opcional. Exemplo: Volkswagen, Gol, 2018, ABC1D23.', 'quote_vehicle_details');
+    const trimmed = input.trim().toLowerCase();
+    const typedIndex = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+
+    if (
+      command === 'vehicle-new' ||
+      typedIndex === 2 ||
+      trimmed === 'informar veiculo' ||
+      trimmed === 'informar veículo'
+    ) {
+      return message(
+        chat,
+        'Preencha os dados do veículo no formulário abaixo.',
+        'quote_vehicle_details'
+      );
     }
-    const vehicle = command.startsWith('vehicle:') ? vehicles.find((v) => v.id === command.slice(8)) : undefined;
-    if (!vehicle && command !== 'vehicle-none') return guidedRoute('novo_orcamento', chat, vehicles, orders);
-    const label = vehicle ? [vehicle.brand, vehicle.model, vehicle.year, vehicle.plate].filter(Boolean).join(' · ') : 'Sem veículo';
-    return message(chat, 'Informe a lista de peças que precisa cotar. Inclua códigos, quantidades ou detalhes se souber.', 'quote_parts', undefined, {
-      nextCategory: 'orcamento', nextVehicleId: vehicle?.id || '', nextVehicleLabel: label,
-    });
+
+    const isNone =
+      command === 'vehicle-none' ||
+      typedIndex === 1 ||
+      trimmed.includes('sem informar') ||
+      trimmed === 'sem veiculo' ||
+      trimmed === 'sem veículo';
+
+    const vehicle = command.startsWith('vehicle:')
+      ? vehicles.find((v) => v.id === command.slice(8))
+      : !Number.isNaN(typedIndex) && typedIndex >= 3
+        ? vehicles[typedIndex - 3]
+        : undefined;
+
+    if (!vehicle && !isNone) {
+      return guidedRoute('novo_orcamento', chat, vehicles, orders);
+    }
+    const label = vehicle ? formatVehicleLabel(vehicle) : 'Sem veículo';
+    return message(
+      chat,
+      'Informe a lista de peças que precisa cotar. Inclua códigos, quantidades ou detalhes se souber.',
+      'quote_parts',
+      undefined,
+      {
+        nextCategory: 'orcamento',
+        nextVehicleId: vehicle?.id || '',
+        nextVehicleLabel: label,
+      }
+    );
   }
   if (stage === 'quote_vehicle_details') {
     const [brand, model, year, plate] = input.split(',').map((part) => part.trim());

@@ -7,6 +7,8 @@ export interface UserSession {
   uid: string;
   name: string;
   contact: string;
+  document?: string;
+  documentType?: 'cpf' | 'cnpj';
   city?: string;
   address?: string;
   companyName?: string;
@@ -18,6 +20,10 @@ export interface UserSession {
   loggedInAt: string;
 }
 
+export type VehicleSteering = 'mecanica' | 'hidraulica' | 'eletrica';
+export type VehicleTransmission = 'manual' | 'automatico' | 'cvt';
+export type VehicleDoors = 2 | 4;
+
 export interface Vehicle {
   id: string;
   plate?: string;
@@ -26,6 +32,11 @@ export interface Vehicle {
   year: string;
   engine?: string;
   notes?: string;
+  hasAirConditioning?: boolean;
+  steering?: VehicleSteering;
+  transmission?: VehicleTransmission;
+  hasAbs?: boolean;
+  doors?: VehicleDoors;
 }
 
 export type ChatCategory =

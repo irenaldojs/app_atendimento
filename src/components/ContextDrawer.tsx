@@ -8,6 +8,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { formatVehicleFeatures } from '../data/vehicleCatalog';
 import {
   ChatCategory,
   ChatConversation,
@@ -15,6 +16,7 @@ import {
   UserSession,
   Vehicle,
 } from '../types/chat';
+import { VehicleForm } from './VehicleForm';
 
 interface ContextDrawerProps {
   session: UserSession;
@@ -69,28 +71,10 @@ export const ContextDrawer: React.FC<ContextDrawerProps> = ({
   onCloseDrawer,
 }) => {
   const [showVehicleForm, setShowVehicleForm] = useState(false);
-  const [plate, setPlate] = useState('');
-  const [brand, setBrand] = useState('');
-  const [model, setModel] = useState('');
-  const [year, setYear] = useState('');
-  const [engine, setEngine] = useState('');
   const [confirmAction, setConfirmAction] = useState<'clear' | 'demo' | null>(null);
 
-  const handleSaveVehicle = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!brand.trim() || !model.trim() || !year.trim()) return;
-    onAddVehicle({
-      plate: plate.trim() ? plate.trim().toUpperCase() : undefined,
-      brand: brand.trim(),
-      model: model.trim(),
-      year: year.trim(),
-      engine: engine.trim() || undefined,
-    });
-    setPlate('');
-    setBrand('');
-    setModel('');
-    setYear('');
-    setEngine('');
+  const handleSaveVehicle = (vehicle: Omit<Vehicle, 'id'>) => {
+    onAddVehicle(vehicle);
     setShowVehicleForm(false);
   };
 
@@ -286,59 +270,12 @@ export const ContextDrawer: React.FC<ContextDrawerProps> = ({
             </div>
 
             {showVehicleForm && (
-              <form
+              <VehicleForm
+                title="Adicionar veículo"
+                submitLabel="Salvar na garagem"
                 onSubmit={handleSaveVehicle}
-                className="p-3 bg-slate-100/80 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-600 rounded-xl space-y-2.5"
-              >
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Placa (opcional)"
-                    value={plate}
-                    onChange={(e) => setPlate(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 font-mono uppercase focus:outline-none focus:border-slate-900 dark:focus:border-amber-400"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Ano (2021)"
-                    value={year}
-                    onChange={(e) => setYear(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 tabular-nums focus:outline-none focus:border-slate-900 dark:focus:border-amber-400"
-                    required
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Marca (Fiat)"
-                    value={brand}
-                    onChange={(e) => setBrand(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-slate-900 dark:focus:border-amber-400"
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="Modelo (Argo)"
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    className="h-9 px-2.5 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-slate-900 dark:focus:border-amber-400"
-                    required
-                  />
-                </div>
-                <input
-                  type="text"
-                  placeholder="Motorização (opcional, ex.: 1.3 Flex)"
-                  value={engine}
-                  onChange={(e) => setEngine(e.target.value)}
-                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-slate-900 dark:focus:border-amber-400"
-                />
-                <button
-                  type="submit"
-                  className="w-full h-9 bg-[#0F172A] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-                >
-                  Salvar na garagem
-                </button>
-              </form>
+                onCancel={() => setShowVehicleForm(false)}
+              />
             )}
 
             {vehicles.length === 0 ? (
@@ -349,6 +286,7 @@ export const ContextDrawer: React.FC<ContextDrawerProps> = ({
               <div className="space-y-2">
                 {vehicles.map((veh) => {
                   const isAttached = activeChat?.vehicleId === veh.id;
+                  const features = formatVehicleFeatures(veh);
                   return (
                     <div
                       key={veh.id}
@@ -368,6 +306,16 @@ export const ContextDrawer: React.FC<ContextDrawerProps> = ({
                         {veh.year}
                         {veh.engine ? ` · ${veh.engine}` : ''}
                       </div>
+                      {features.length > 0 && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                          {features.join(' · ')}
+                        </div>
+                      )}
+                      {veh.notes && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {veh.notes}
+                        </div>
+                      )}
                       {activeChat && (
                         <button
                           type="button"
