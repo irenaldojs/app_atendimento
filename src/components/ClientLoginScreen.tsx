@@ -2,13 +2,23 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  Eye,
+  EyeOff,
   FileBadge2,
   Headset,
+  Lock,
+  Mail,
   MapPin,
   Phone,
+  ShieldCheck,
   User,
 } from 'lucide-react';
-import { ClientAuthError, loginClientAccount } from '../services/authApi';
+import {
+  FirebaseUserProfile,
+  registerClientWithEmail,
+  signInClientWithEmail,
+  signInClientWithGoogle,
+} from '../services/firebaseAuthService';
 import {
   BRANCHES,
   formatCnpjInput,
@@ -16,14 +26,14 @@ import {
   normalizeDocument,
   normalizePhone,
 } from '../services/storage';
-import type { EntryOrigin, UserSession } from '../types/chat';
+import type { EntryOrigin } from '../types/chat';
 
 interface ClientLoginScreenProps {
   entryOrigin: EntryOrigin;
   originMessage: string;
-  onAuthenticated: (user: UserSession, token: string) => void;
+  onAuthenticated: (profile: FirebaseUserProfile) => void;
   onGoToAttendant: () => void;
-  onSimulateOriginLink: (origin: EntryOrigin) => void;
+  onGoToAdmin: () => void;
 }
 
 export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
@@ -31,22 +41,42 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
   originMessage,
   onAuthenticated,
   onGoToAttendant,
-  onSimulateOriginLink,
+  onGoToAdmin,
 }) => {
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [accountType, setAccountType] = useState<'b2c' | 'b2b'>('b2c');
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Registration fields
+  const [name, setName] = useState('');
   const [documentInput, setDocumentInput] = useState('');
   const [phone, setPhone] = useState('');
-  const [showFullRegistration, setShowFullRegistration] = useState(false);
-
-  const [name, setName] = useState('');
   const [city, setCity] = useState('São Paulo - SP');
   const [address, setAddress] = useState('');
   const [companyName, setCompanyName] = useState('');
-  const [billedOrdersEnabled, setBilledOrdersEnabled] = useState(false);
   const [branch, setBranch] = useState(BRANCHES[0]);
 
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setGoogleLoading(true);
+    try {
+      const profile = await signInClientWithGoogle(entryOrigin);
+      onAuthenticated(profile);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Falha no login com Google.'
+      );
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
 
   const handleSwitchAccountType = (nextType: 'b2c' | 'b2b') => {
     setAccountType(nextType);
@@ -61,227 +91,286 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
     setError('');
   };
 
-  const submitClientAuth = async (override?: {
-    accountType: 'b2c' | 'b2b';
-    document: string;
-    phone: string;
-    name?: string;
-    city?: string;
-    address?: string;
-    companyName?: string;
-    billedOrdersEnabled?: boolean;
-    branch?: string;
-  }) => {
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError('');
-    const targetType = override?.accountType ?? accountType;
-    const rawDoc = override?.document ?? documentInput;
-    const rawPhone = override?.phone ?? phone;
-    const docDigits = normalizeDocument(rawDoc);
-    const phoneDigits = normalizePhone(rawPhone);
 
-    const expectedLen = targetType === 'b2b' ? 14 : 11;
+    if (!email.trim() || !password) {
+      setError('Informe seu e-mail e sua senha.');
+      return;
+    }
+
+    if (authTab === 'login') {
+      setSubmitting(true);
+      try {
+        const profile = await signInClientWithEmail(email.trim(), password);
+        onAuthenticated(profile);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível entrar. Verifique e-mail e senha.'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    // Registration validation
+    if (password.length < 6) {
+      setError('A senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
+    const docDigits = normalizeDocument(documentInput);
+    const expectedLen = accountType === 'b2b' ? 14 : 11;
     if (docDigits.length !== expectedLen) {
       setError(
-        targetType === 'b2b'
+        accountType === 'b2b'
           ? 'Informe um CNPJ válido com 14 dígitos.'
           : 'Informe um CPF válido com 11 dígitos.'
       );
       return;
     }
-
+    const phoneDigits = normalizePhone(phone);
     if (phoneDigits.length < 10) {
-      setError('Informe um telefone / WhatsApp com DDD válido (mínimo 10 dígitos).');
+      setError('Informe um telefone / WhatsApp com DDD válido.');
+      return;
+    }
+    if (!name.trim() || !city.trim() || !address.trim()) {
+      setError('Preencha nome, cidade e endereço de entrega.');
+      return;
+    }
+    if (accountType === 'b2b' && !companyName.trim()) {
+      setError('Informe o nome da oficina ou razão social.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const auth = await loginClientAccount({
-        accountType: targetType,
-        document: rawDoc,
-        phone: rawPhone,
-        name: override?.name ?? (showFullRegistration ? name : undefined),
-        city: override?.city ?? (showFullRegistration ? city : undefined),
-        address:
-          override?.address ?? (showFullRegistration ? address : undefined),
-        companyName:
-          override?.companyName ??
-          (showFullRegistration && targetType === 'b2b'
-            ? companyName
-            : undefined),
-        billedOrdersEnabled:
-          override?.billedOrdersEnabled ??
-          (targetType === 'b2b' ? billedOrdersEnabled : false),
-        branch: override?.branch ?? branch,
+      const profile = await registerClientWithEmail({
+        email: email.trim(),
+        password,
+        accountType,
+        name: name.trim(),
+        phone: phone.trim(),
+        document: documentInput.trim(),
+        city: city.trim(),
+        address: address.trim(),
+        companyName: accountType === 'b2b' ? companyName.trim() : undefined,
+        branch,
         origin: entryOrigin,
       });
-      onAuthenticated(auth.user, auth.token);
+      onAuthenticated(profile);
     } catch (err) {
-      if (err instanceof ClientAuthError && err.needsRegistration) {
-        setShowFullRegistration(true);
-      }
       setError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível entrar. Verifique seus dados.'
+          : 'Não foi possível concluir seu cadastro.'
       );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    void submitClientAuth();
-  };
-
-  const handleQuickDemoClient = (preset: 'b2c' | 'b2b') => {
-    if (preset === 'b2c') {
-      setAccountType('b2c');
-      setDocumentInput('321.654.987-00');
-      setPhone('(11) 98765-4321');
-      void submitClientAuth({
-        accountType: 'b2c',
-        document: '321.654.987-00',
-        phone: '(11) 98765-4321',
-      });
-    } else {
-      setAccountType('b2b');
-      setDocumentInput('12.345.678/0001-90');
-      setPhone('(11) 97766-5544');
-      void submitClientAuth({
-        accountType: 'b2b',
-        document: '12.345.678/0001-90',
-        phone: '(11) 97766-5544',
-      });
-    }
-  };
-
   return (
     <div className="w-full max-w-md mx-auto p-4 sm:p-0 overflow-y-auto max-h-full">
-      <div className="bg-white border-2 border-slate-200 rounded-2xl p-6 sm:p-7 shadow-sm space-y-5">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 shadow-sm space-y-5">
         <div className="space-y-1.5">
           <p className="text-xs font-bold text-amber-700">{originMessage}</p>
           <h1 className="font-display text-xl font-bold text-slate-900">
             Acesso do Cliente · CPF ou B2B
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Identifique-se com seu <strong>CPF</strong> (Pessoa Física) ou{' '}
-            <strong>CNPJ</strong> (Oficina / Empresa B2B) para abrir seu chat de
-            orçamentos e pedidos.
+            Entre com sua conta <strong>Google</strong> em um clique ou use seu
+            e-mail e senha para acompanhar orçamentos, veículos e pedidos.
           </p>
         </div>
 
-        {/* Account Type Switcher: CPF vs B2B */}
+        {/* Primary Google Sign-In */}
+        <button
+          type="button"
+          disabled={googleLoading || submitting}
+          onClick={() => void handleGoogleSignIn()}
+          className="w-full h-11 px-4 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-300 text-slate-900 text-sm font-semibold rounded-xl transition-colors flex items-center justify-center gap-2.5 shadow-2xs cursor-pointer"
+        >
+          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="#4285F4"
+              d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+            />
+            <path
+              fill="#34A853"
+              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+            />
+            <path
+              fill="#EA4335"
+              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+            />
+          </svg>
+          <span>
+            {googleLoading ? 'Conectando ao Google...' : 'Continuar com Google'}
+          </span>
+        </button>
+
+        <div className="relative flex items-center gap-3">
+          <div className="flex-1 h-px bg-slate-200" />
+          <span className="text-[11px] font-medium text-slate-400">
+            ou com e-mail e senha
+          </span>
+          <div className="flex-1 h-px bg-slate-200" />
+        </div>
+
+        {/* Login vs Register Switcher */}
         <div
           role="tablist"
-          aria-label="Tipo de conta do cliente"
-          className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl border border-slate-200"
+          aria-label="Modo de acesso do cliente"
+          className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200"
         >
           <button
             type="button"
             role="tab"
-            aria-selected={accountType === 'b2c'}
-            onClick={() => handleSwitchAccountType('b2c')}
-            className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-              accountType === 'b2c'
-                ? 'bg-slate-900 text-white shadow-xs'
+            aria-selected={authTab === 'login'}
+            onClick={() => {
+              setAuthTab('login');
+              setError('');
+            }}
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              authTab === 'login'
+                ? 'bg-slate-900 text-white'
                 : 'text-slate-700 hover:bg-white/70'
             }`}
           >
-            <User className="w-3.5 h-3.5" />
-            <span>Cliente · CPF</span>
+            Já tenho conta
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={accountType === 'b2b'}
-            onClick={() => handleSwitchAccountType('b2b')}
-            className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-              accountType === 'b2b'
-                ? 'bg-slate-900 text-white shadow-xs'
+            aria-selected={authTab === 'register'}
+            onClick={() => {
+              setAuthTab('register');
+              setError('');
+            }}
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              authTab === 'register'
+                ? 'bg-slate-900 text-white'
                 : 'text-slate-700 hover:bg-white/70'
             }`}
           >
-            <Building2 className="w-3.5 h-3.5" />
-            <span>Empresa B2B · CNPJ</span>
+            Criar conta CPF / B2B
           </button>
         </div>
 
-        <form onSubmit={handleFormSubmit} className="space-y-3.5">
-          {/* CPF or CNPJ */}
-          <div>
-            <label
-              htmlFor="client-login-document"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              {accountType === 'b2b'
-                ? 'CNPJ da empresa / oficina'
-                : 'CPF do cliente'}
-            </label>
-            <div className="relative">
-              <FileBadge2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                id="client-login-document"
-                type="text"
-                inputMode="numeric"
-                value={documentInput}
-                onChange={(e) => handleDocumentChange(e.target.value)}
-                placeholder={
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          {authTab === 'register' && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleSwitchAccountType('b2c')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                  accountType === 'b2c'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>Cliente · CPF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchAccountType('b2b')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
                   accountType === 'b2b'
-                    ? '00.000.000/0001-00'
-                    : '000.000.000-00'
-                }
-                maxLength={accountType === 'b2b' ? 18 : 14}
-                className="w-full h-11 pl-10 pr-3.5 text-sm font-mono bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/15"
-                autoFocus
-                required
-              />
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Empresa · CNPJ</span>
+              </button>
             </div>
-          </div>
+          )}
 
-          {/* Phone / WhatsApp */}
           <div>
             <label
-              htmlFor="client-login-phone"
+              htmlFor="client-login-email"
               className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              Telefone / WhatsApp com DDD
+              E-mail
             </label>
             <div className="relative">
-              <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                id="client-login-phone"
-                type="tel"
-                value={phone}
+                id="client-login-email"
+                type="email"
+                value={email}
                 onChange={(e) => {
-                  setPhone(e.target.value);
+                  setEmail(e.target.value);
                   setError('');
                 }}
-                placeholder="(11) 98765-4321"
+                placeholder="voce@exemplo.com"
+                autoComplete="email"
                 className="w-full h-11 pl-10 pr-3.5 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/15"
                 required
               />
             </div>
           </div>
 
-          {/* First-access registration fields */}
-          {showFullRegistration && (
-            <div className="pt-2 border-t border-slate-100 space-y-3">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Dados do primeiro acesso
-              </div>
+          <div>
+            <label
+              htmlFor="client-login-password"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Senha {authTab === 'register' && '(mínimo 6 caracteres)'}
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="client-login-password"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setError('');
+                }}
+                placeholder="Digite sua senha"
+                autoComplete={
+                  authTab === 'register' ? 'new-password' : 'current-password'
+                }
+                className="w-full h-11 pl-10 pr-10 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/15"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          </div>
 
+          {authTab === 'register' && (
+            <div className="pt-2 border-t border-slate-100 space-y-3">
               {accountType === 'b2b' && (
                 <div>
                   <label
-                    htmlFor="client-login-company"
+                    htmlFor="client-reg-company"
                     className="block text-xs font-semibold text-slate-700 mb-1"
                   >
                     Nome da oficina / razão social
                   </label>
                   <input
-                    id="client-login-company"
+                    id="client-reg-company"
                     type="text"
                     value={companyName}
                     onChange={(e) => {
@@ -298,15 +387,66 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label
-                    htmlFor="client-login-name"
+                    htmlFor="client-reg-doc"
                     className="block text-xs font-semibold text-slate-700 mb-1"
                   >
-                    {accountType === 'b2b'
-                      ? 'Nome do responsável'
-                      : 'Nome completo'}
+                    {accountType === 'b2b' ? 'CNPJ' : 'CPF'}
+                  </label>
+                  <div className="relative">
+                    <FileBadge2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="client-reg-doc"
+                      type="text"
+                      inputMode="numeric"
+                      value={documentInput}
+                      onChange={(e) => handleDocumentChange(e.target.value)}
+                      placeholder={
+                        accountType === 'b2b'
+                          ? '00.000.000/0001-00'
+                          : '000.000.000-00'
+                      }
+                      maxLength={accountType === 'b2b' ? 18 : 14}
+                      className="w-full h-10 pl-9 pr-3 text-xs font-mono bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-slate-900"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="client-reg-phone"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    WhatsApp / Telefone
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="client-reg-phone"
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => {
+                        setPhone(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="(11) 98765-4321"
+                      className="w-full h-10 pl-9 pr-3 text-xs bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-slate-900"
+                      required
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="client-reg-name"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    {accountType === 'b2b' ? 'Responsável' : 'Nome completo'}
                   </label>
                   <input
-                    id="client-login-name"
+                    id="client-reg-name"
                     type="text"
                     value={name}
                     onChange={(e) => {
@@ -321,13 +461,13 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
 
                 <div>
                   <label
-                    htmlFor="client-login-city"
+                    htmlFor="client-reg-city"
                     className="block text-xs font-semibold text-slate-700 mb-1"
                   >
                     Cidade
                   </label>
                   <input
-                    id="client-login-city"
+                    id="client-reg-city"
                     type="text"
                     value={city}
                     onChange={(e) => {
@@ -343,7 +483,7 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
 
               <div>
                 <label
-                  htmlFor="client-login-address"
+                  htmlFor="client-reg-address"
                   className="block text-xs font-semibold text-slate-700 mb-1"
                 >
                   Endereço de entrega
@@ -351,7 +491,7 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
                 <div className="relative">
                   <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    id="client-login-address"
+                    id="client-reg-address"
                     type="text"
                     value={address}
                     onChange={(e) => {
@@ -367,13 +507,13 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
 
               <div>
                 <label
-                  htmlFor="client-login-branch"
+                  htmlFor="client-reg-branch"
                   className="block text-xs font-semibold text-slate-700 mb-1"
                 >
                   Filial preferida
                 </label>
                 <select
-                  id="client-login-branch"
+                  id="client-reg-branch"
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-slate-900"
@@ -385,33 +525,12 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
                   ))}
                 </select>
               </div>
-
-              {accountType === 'b2b' && (
-                <label
-                  htmlFor="client-login-billed"
-                  className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer"
-                >
-                  <input
-                    id="client-login-billed"
-                    type="checkbox"
-                    checked={billedOrdersEnabled}
-                    onChange={(e) => setBilledOrdersEnabled(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 cursor-pointer"
-                  />
-                  <span className="text-xs leading-snug text-slate-700">
-                    <strong className="font-semibold text-slate-900 block">
-                      Faturamento B2B habilitado
-                    </strong>
-                    Libera a forma de pagamento Faturado (Empresa) no chat.
-                  </span>
-                </label>
-              )}
             </div>
           )}
 
           {error && (
             <p
-              className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"
+              className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 leading-relaxed"
               role="alert"
             >
               {error}
@@ -420,72 +539,22 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || googleLoading}
             className="w-full h-11 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <span>
               {submitting
-                ? 'Validando acesso...'
-                : showFullRegistration
-                ? 'Concluir cadastro e entrar'
+                ? 'Autenticando...'
+                : authTab === 'register'
+                ? 'Criar conta e abrir chat'
                 : 'Entrar no chat'}
             </span>
             <ArrowRight className="w-4 h-4" />
           </button>
-
-          {!showFullRegistration && (
-            <button
-              type="button"
-              onClick={() => setShowFullRegistration(true)}
-              className="w-full text-center text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
-            >
-              Primeiro acesso? Preencher cadastro completo
-            </button>
-          )}
         </form>
 
-        {/* Quick demo client accounts */}
-        <div className="pt-3 border-t border-slate-100 space-y-2">
-          <div className="text-[11px] font-medium text-slate-500">
-            Contas de teste cadastradas:
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => handleQuickDemoClient('b2c')}
-              className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-800 cursor-pointer"
-            >
-              João Silva · CPF
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickDemoClient('b2b')}
-              className="min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-800 cursor-pointer"
-            >
-              Oficina Alfa · B2B
-            </button>
-          </div>
-        </div>
-
-        {/* Campaign origin simulation + Corporate /atendimento link */}
+        {/* Corporate routes footer */}
         <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap text-xs">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onSimulateOriginLink('whatsapp')}
-              className="px-2.5 py-1 text-[11px] font-medium bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-md cursor-pointer"
-            >
-              Via WhatsApp
-            </button>
-            <button
-              type="button"
-              onClick={() => onSimulateOriginLink('instagram')}
-              className="px-2.5 py-1 text-[11px] font-medium bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-md cursor-pointer"
-            >
-              Via Instagram
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={onGoToAttendant}
@@ -493,6 +562,15 @@ export const ClientLoginScreen: React.FC<ClientLoginScreenProps> = ({
           >
             <Headset className="w-3.5 h-3.5" />
             <span>Atendente (/atendimento)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onGoToAdmin}
+            className="inline-flex items-center gap-1.5 font-semibold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Admin (/admin)</span>
           </button>
         </div>
       </div>

@@ -4,10 +4,14 @@ import {
   FileBadge2,
   MapPin,
   Phone,
+  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
-import { loginClientAccount } from '../services/authApi';
+import {
+  profileToUserSession,
+  updateOwnClientProfile,
+} from '../services/firebaseAuthService';
 import {
   BRANCHES,
   formatCnpjInput,
@@ -21,12 +25,11 @@ interface ClientLoginModalProps {
   initialSession: UserSession | null;
   entryOrigin: EntryOrigin;
   onClose: () => void;
-  onConfirmLogin: (session: UserSession, token?: string) => void;
+  onConfirmLogin: (session: UserSession) => void;
 }
 
 export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
   initialSession,
-  entryOrigin,
   onClose,
   onConfirmLogin,
 }) => {
@@ -39,14 +42,15 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
   const [name, setName] = useState(
     initialSession && !initialSession.isAnonymous ? initialSession.name : ''
   );
-  const [phone, setPhone] = useState(initialSession?.contact ?? '');
+  const [phone, setPhone] = useState(
+    initialSession?.contact && !initialSession.contact.includes('@')
+      ? initialSession.contact
+      : ''
+  );
   const [city, setCity] = useState(initialSession?.city ?? 'São Paulo - SP');
   const [address, setAddress] = useState(initialSession?.address ?? '');
   const [companyName, setCompanyName] = useState(
     initialSession?.companyName ?? ''
-  );
-  const [billedOrdersEnabled, setBilledOrdersEnabled] = useState<boolean>(
-    Boolean(initialSession?.billedOrdersEnabled)
   );
   const [branch, setBranch] = useState(initialSession?.branch ?? BRANCHES[0]);
   const [submitting, setSubmitting] = useState(false);
@@ -61,6 +65,11 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!initialSession?.uid) {
+      setError('Faça login primeiro para atualizar seu cadastro.');
+      return;
+    }
+
     const docDigits = normalizeDocument(documentInput);
     const expectedLen = accountType === 'b2b' ? 14 : 11;
     if (docDigits.length !== expectedLen) {
@@ -97,52 +106,23 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
     setSubmitting(true);
     setError('');
     try {
-      const auth = await loginClientAccount({
-        accountType,
-        document: documentInput,
-        phone,
+      const updatedProfile = await updateOwnClientProfile(initialSession.uid, {
         name: name.trim(),
+        phone: phone.trim(),
+        document: documentInput.trim(),
+        documentType: accountType === 'b2b' ? 'cnpj' : 'cpf',
+        accountType,
         city: city.trim(),
         address: address.trim(),
         companyName: accountType === 'b2b' ? companyName.trim() : undefined,
-        billedOrdersEnabled: accountType === 'b2b' ? billedOrdersEnabled : false,
         branch,
-        origin: initialSession?.origin ?? entryOrigin,
       });
-      onConfirmLogin(auth.user, auth.token);
+      onConfirmLogin(profileToUserSession(updatedProfile));
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : 'Não foi possível salvar os dados do cliente.'
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleQuickPreset = async (preset: 'b2c' | 'b2b') => {
-    setSubmitting(true);
-    setError('');
-    try {
-      const auth =
-        preset === 'b2c'
-          ? await loginClientAccount({
-              accountType: 'b2c',
-              document: '321.654.987-00',
-              phone: '(11) 98765-4321',
-              origin: initialSession?.origin ?? entryOrigin,
-            })
-          : await loginClientAccount({
-              accountType: 'b2b',
-              document: '12.345.678/0001-90',
-              phone: '(11) 97766-5544',
-              origin: initialSession?.origin ?? entryOrigin,
-            });
-      onConfirmLogin(auth.user, auth.token);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Falha ao carregar conta de teste.'
       );
     } finally {
       setSubmitting(false);
@@ -161,16 +141,16 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-bold text-slate-900">
-              Identificação do cliente (CPF ou B2B)
+              Cadastro do cliente (CPF ou B2B)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Complete ou atualize seus dados cadastrais e endereço de entrega.
+              Complete ou atualize seus dados de contato e endereço de entrega.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar janela de login"
+            aria-label="Fechar janela de cadastro"
             className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -350,25 +330,21 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
                 />
               </div>
 
-              <label
-                htmlFor="modal-billed-enabled"
-                className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer"
-              >
-                <input
-                  id="modal-billed-enabled"
-                  type="checkbox"
-                  checked={billedOrdersEnabled}
-                  onChange={(e) => setBilledOrdersEnabled(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
-                />
-                <span className="text-xs leading-snug text-slate-700">
+              <div className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                <div>
                   <strong className="font-semibold text-slate-900 block">
-                    Pedido faturado previamente habilitado
+                    Faturamento B2B:{' '}
+                    {initialSession?.billedOrdersEnabled
+                      ? 'Habilitado'
+                      : 'Aguardando aprovação'}
                   </strong>
-                  Libera a opção <strong>Faturado (Empresa)</strong> no
-                  fechamento de pedidos no chat.
-                </span>
-              </label>
+                  <span>
+                    A liberação da modalidade Faturado (Empresa) é controlada
+                    pelo administrador da loja.
+                  </span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -394,7 +370,7 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
           </div>
 
           {error && (
-            <p className="text-xs font-medium text-red-600" role="alert">
+            <p className="text-xs font-medium text-rose-600" role="alert">
               {error}
             </p>
           )}
@@ -404,32 +380,8 @@ export const ClientLoginModal: React.FC<ClientLoginModalProps> = ({
             disabled={submitting}
             className="w-full h-11 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
           >
-            {submitting ? 'Salvando...' : 'Salvar e continuar no chat'}
+            {submitting ? 'Salvando no Firebase...' : 'Salvar e continuar no chat'}
           </button>
-
-          <div className="pt-3 border-t border-slate-100 space-y-2">
-            <div className="text-[11px] font-medium text-slate-500">
-              Acessar conta de teste cadastrada:
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => void handleQuickPreset('b2c')}
-                className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-800 cursor-pointer"
-              >
-                João Silva · CPF
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => void handleQuickPreset('b2b')}
-                className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-800 cursor-pointer"
-              >
-                Oficina Alfa · B2B
-              </button>
-            </div>
-          </div>
         </form>
       </div>
     </div>

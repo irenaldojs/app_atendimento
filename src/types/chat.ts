@@ -1,11 +1,16 @@
-export type UserProfileType = 'b2c' | 'b2b' | 'anon' | 'attendant';
+export type UserProfileType = 'b2c' | 'b2b' | 'anon' | 'attendant' | 'admin';
 
 export type EntryOrigin = 'whatsapp' | 'instagram' | 'facebook' | 'direto';
+
+export type FirebaseRole = 'client' | 'attendant' | 'admin';
+
+export type ComplaintStatus = 'aberta' | 'em_analise' | 'resolvida';
 
 export interface UserSession {
   id: string;
   uid: string;
   name: string;
+  email?: string;
   contact: string;
   document?: string;
   documentType?: 'cpf' | 'cnpj';
@@ -14,10 +19,26 @@ export interface UserSession {
   companyName?: string;
   billedOrdersEnabled?: boolean;
   profileType: UserProfileType;
+  role?: FirebaseRole;
+  active?: boolean;
+  photoURL?: string;
+  adminNotes?: string;
   isAnonymous: boolean;
   origin: EntryOrigin;
   branch: string;
   loggedInAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  category: 'auth' | 'atendente' | 'cliente' | 'atendimento' | 'pedido' | 'reclamacao';
+  severity: 'info' | 'warning' | 'critical';
+  actorUid: string;
+  actorName: string;
+  action: string;
+  target: string;
+  details: string;
+  createdAt: string;
 }
 
 export type VehicleSteering = 'mecanica' | 'hidraulica' | 'eletrica';
@@ -131,6 +152,7 @@ export interface OrderTimelineEvent {
 export interface OrderRecord {
   orderCode: string;
   chatId: string;
+  clientUid?: string;
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;
@@ -259,5 +281,11 @@ export interface ChatConversation {
   createdAt: string;
   updatedAt: string;
   assignedAttendant?: string;
+  assignedAttendantUid?: string;
+  customerDocument?: string;
+  lastMessagePreview?: string;
+  complaintStatus?: ComplaintStatus;
+  complaintAdminNote?: string;
+  complaintUpdatedBy?: string;
   messages: ChatMessage[];
 }

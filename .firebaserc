@@ -1,0 +1,14 @@
+{
+  "projects": {
+    "default": "is-cap"
+  },
+  "targets": {
+    "is-cap": {
+      "hosting": {
+        "webchat": [
+          "is-cap-webchat"
+        ]
+      }
+    }
+  }
+}

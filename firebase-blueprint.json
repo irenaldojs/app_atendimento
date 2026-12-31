@@ -1,0 +1,533 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil autenticado de cliente (CPF/B2B), atendente corporativo ou administrador do RotaPecas.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["client", "attendant", "admin"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["b2c", "b2b"]
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "document": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "documentType": {
+          "type": "string",
+          "enum": ["cpf", "cnpj"]
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "billedOrdersEnabled": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "string",
+          "enum": ["whatsapp", "instagram", "facebook", "direto"]
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "adminNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "email", "role", "active", "branch", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Veiculo salvo na garagem do cliente para agilizar orcamentos.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "plate": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "brand": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "engine": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "hasAirConditioning": {
+          "type": "boolean"
+        },
+        "steering": {
+          "type": "string",
+          "enum": ["mecanica", "hidraulica", "eletrica"]
+        },
+        "transmission": {
+          "type": "string",
+          "enum": ["manual", "automatico", "cvt"]
+        },
+        "hasAbs": {
+          "type": "boolean"
+        },
+        "doors": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "brand", "model", "year", "createdAt", "updatedAt"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Metadados de uma conversa entre cliente, bot e atendente.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "branch": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["orcamento", "fechar_pedido", "pedido", "reclamacao", "informacoes", "cancelamento", "geral"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["bot", "aguardando", "em_atendimento", "aguardando_cliente", "aguardando_pagamento", "aguardando_interno", "resolvido", "fechado"]
+        },
+        "botStage": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "origin": {
+          "type": "string",
+          "enum": ["whatsapp", "instagram", "facebook", "direto"]
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "customerDocument": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "billedOrdersEnabled": {
+          "type": "boolean"
+        },
+        "vehicleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "vehicleLabel": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "orderCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "assignedAttendantUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedAttendantName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["alta", "normal", "baixa"]
+        },
+        "unreadForAttendant": {
+          "type": "number"
+        },
+        "unreadForClient": {
+          "type": "number"
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "waitingClientSince": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "resolutionReason": {
+          "type": "string",
+          "enum": ["convertido", "perdido", "expirado", "concluido"]
+        },
+        "closedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "complaintStatus": {
+          "type": "string",
+          "enum": ["aberta", "em_analise", "resolvida"]
+        },
+        "complaintAdminNote": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "complaintUpdatedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "clientUid", "title", "branch", "category", "status", "botStage", "origin", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Mensagem individual armazenada em subcolecao da conversa.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "author": {
+          "type": "string",
+          "enum": ["client", "bot", "attendant", "system"]
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["all", "attendant_only"]
+        },
+        "attachmentLabel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "audioUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "orderCardCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "quickReplies": {
+          "type": "array"
+        },
+        "quote": {
+          "type": "object"
+        },
+        "payment": {
+          "type": "object"
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "chatId", "author", "authorUid", "authorName", "text", "visibility", "timestamp", "createdAt"]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Pedido confirmado com acompanhamento de separacao, conferencia, pagamento e rota.",
+      "type": "object",
+      "properties": {
+        "orderCode": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "quoteNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "amount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["pix", "credito", "dinheiro", "faturado"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["pendente", "aguardando", "pago"]
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["fechar_pedido", "separar", "conferencia", "pendencias", "pagamento", "despacho", "rota", "entregue", "cancelado"]
+        },
+        "currentSector": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "currentResponsible": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "hasSeparated": {
+          "type": "boolean"
+        },
+        "hasConferred": {
+          "type": "boolean"
+        },
+        "pendencyChecked": {
+          "type": "boolean"
+        },
+        "requiresHumanIntervention": {
+          "type": "boolean"
+        },
+        "humanInterventionResolved": {
+          "type": "boolean"
+        },
+        "paymentReleased": {
+          "type": "boolean"
+        },
+        "pendingReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "trackingCode": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "deliveryNearbyAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "items": {
+          "type": "array"
+        },
+        "timeline": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orderCode", "chatId", "clientUid", "customerName", "customerPhone", "deliveryAddress", "amount", "paymentStatus", "stage", "currentSector", "currentResponsible", "hasSeparated", "hasConferred", "pendencyChecked", "requiresHumanIntervention", "humanInterventionResolved", "paymentReleased", "timeline", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro imutavel de auditoria operacional e administrativa.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["auth", "atendente", "cliente", "atendimento", "pedido", "reclamacao"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "critical"]
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "category", "severity", "actorUid", "actorName", "action", "target", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis de clientes, atendentes e administradores com controle de acesso por papel."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Garagem de veiculos do cliente."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatConversation" },
+      "description": "Conversas de atendimento entre clientes, bot e equipe."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Mensagens da conversa com isolamento de notas internas attendant_only."
+    },
+    "/orders/{orderCode}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Pedidos e etapas de expedicao sincronizados em tempo real."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Logs imutaveis de auditoria legiveis exclusivamente por administradores."
+    }
+  }
+}

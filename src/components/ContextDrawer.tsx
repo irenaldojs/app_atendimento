@@ -36,6 +36,7 @@ const PROFILE_LABEL: Record<UserSession['profileType'], string> = {
   b2b: 'Oficina B2B',
   anon: 'Acesso sem login',
   attendant: 'Atendente da Filial',
+  admin: 'Administrador',
 };
 
 const STATUS_OPTIONS: { value: ChatStatus; label: string }[] = [

@@ -1,0 +1,621 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'irenaldojs@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasOwnUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function ownUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isSignedIn() && hasOwnUserDoc() && ownUserDoc().role == 'admin' && ownUserDoc().active == true);
+    }
+
+    function isActiveAttendant() {
+      return isSignedIn()
+        && hasOwnUserDoc()
+        && ownUserDoc().role == 'attendant'
+        && ownUserDoc().active == true;
+    }
+
+    function isStaff() {
+      return isAdmin() || isActiveAttendant();
+    }
+
+    function isValidOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptNumber(data, field) {
+      return !(field in data) || data[field] is number;
+    }
+
+    function isValidOptMap(data, field) {
+      return !(field in data) || data[field] is map;
+    }
+
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'active', 'branch', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'active', 'branch',
+          'accountType', 'phone', 'document', 'documentType',
+          'city', 'address', 'companyName', 'billedOrdersEnabled',
+          'origin', 'photoURL', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() <= 160
+        && data.role in ['client', 'attendant', 'admin']
+        && data.active is bool
+        && data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 80
+        && (!('accountType' in data) || data.accountType in ['b2c', 'b2b'])
+        && isValidOptString(data, 'phone', 32)
+        && isValidOptString(data, 'document', 24)
+        && (!('documentType' in data) || data.documentType in ['cpf', 'cnpj'])
+        && isValidOptString(data, 'city', 100)
+        && isValidOptString(data, 'address', 240)
+        && isValidOptString(data, 'companyName', 140)
+        && isValidOptBool(data, 'billedOrdersEnabled')
+        && (!('origin' in data) || data.origin in ['whatsapp', 'instagram', 'facebook', 'direto'])
+        && isValidOptString(data, 'photoURL', 500)
+        && isValidOptString(data, 'adminNotes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll(['ownerUid', 'brand', 'model', 'year', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'plate', 'brand', 'model', 'year', 'engine', 'notes',
+          'hasAirConditioning', 'steering', 'transmission', 'hasAbs', 'doors',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && isValidOptString(data, 'plate', 16)
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 60
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 80
+        && data.year is string && data.year.size() >= 4 && data.year.size() <= 10
+        && isValidOptString(data, 'engine', 60)
+        && isValidOptString(data, 'notes', 300)
+        && isValidOptBool(data, 'hasAirConditioning')
+        && (!('steering' in data) || data.steering in ['mecanica', 'hidraulica', 'eletrica'])
+        && (!('transmission' in data) || data.transmission in ['manual', 'automatico', 'cvt'])
+        && isValidOptBool(data, 'hasAbs')
+        && (!('doors' in data) || (data.doors is number && (data.doors == 2 || data.doors == 4)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll([
+          'id', 'clientUid', 'title', 'branch', 'category', 'status',
+          'botStage', 'origin', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'clientUid', 'title', 'branch', 'category', 'status', 'botStage', 'origin',
+          'customerName', 'customerPhone', 'customerDocument', 'companyName',
+          'billedOrdersEnabled', 'vehicleId', 'vehicleLabel', 'orderCode',
+          'assignedAttendantUid', 'assignedAttendantName', 'priority',
+          'unreadForAttendant', 'unreadForClient', 'lastMessagePreview',
+          'waitingClientSince', 'isLocked', 'resolutionReason', 'closedAt',
+          'complaintStatus', 'complaintAdminNote', 'complaintUpdatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.clientUid)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 80
+        && data.category in ['orcamento', 'fechar_pedido', 'pedido', 'reclamacao', 'informacoes', 'cancelamento', 'geral']
+        && data.status in ['bot', 'aguardando', 'em_atendimento', 'aguardando_cliente', 'aguardando_pagamento', 'aguardando_interno', 'resolvido', 'fechado']
+        && data.botStage is string && data.botStage.size() >= 1 && data.botStage.size() <= 60
+        && data.origin in ['whatsapp', 'instagram', 'facebook', 'direto']
+        && isValidOptString(data, 'customerName', 120)
+        && isValidOptString(data, 'customerPhone', 32)
+        && isValidOptString(data, 'customerDocument', 24)
+        && isValidOptString(data, 'companyName', 140)
+        && isValidOptBool(data, 'billedOrdersEnabled')
+        && isValidOptString(data, 'vehicleId', 128)
+        && isValidOptString(data, 'vehicleLabel', 240)
+        && isValidOptString(data, 'orderCode', 40)
+        && isValidOptString(data, 'assignedAttendantUid', 128)
+        && isValidOptString(data, 'assignedAttendantName', 120)
+        && (!('priority' in data) || data.priority in ['alta', 'normal', 'baixa'])
+        && isValidOptNumber(data, 'unreadForAttendant')
+        && isValidOptNumber(data, 'unreadForClient')
+        && isValidOptString(data, 'lastMessagePreview', 300)
+        && isValidOptString(data, 'waitingClientSince', 40)
+        && isValidOptBool(data, 'isLocked')
+        && (!('resolutionReason' in data) || data.resolutionReason in ['convertido', 'perdido', 'expirado', 'concluido'])
+        && isValidOptString(data, 'closedAt', 40)
+        && (!('complaintStatus' in data) || data.complaintStatus in ['aberta', 'em_analise', 'resolvida'])
+        && isValidOptString(data, 'complaintAdminNote', 600)
+        && isValidOptString(data, 'complaintUpdatedBy', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'id', 'chatId', 'author', 'authorUid', 'authorName',
+          'text', 'visibility', 'timestamp', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'chatId', 'author', 'authorUid', 'authorName', 'text',
+          'visibility', 'attachmentLabel', 'audioUrl', 'imageUrl',
+          'orderCardCode', 'quickReplies', 'quote', 'payment',
+          'timestamp', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.chatId)
+        && data.author in ['client', 'bot', 'attendant', 'system']
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.text is string && data.text.size() <= 4000
+        && data.visibility in ['all', 'attendant_only']
+        && isValidOptString(data, 'attachmentLabel', 200)
+        && isValidOptString(data, 'audioUrl', 1000)
+        && isValidOptString(data, 'imageUrl', 1000)
+        && isValidOptString(data, 'orderCardCode', 40)
+        && (!('quickReplies' in data) || (
+          data.quickReplies is list
+          && data.quickReplies.size() <= 16
+          && (data.quickReplies.size() == 0 || data.quickReplies[0] is map)
+        ))
+        && isValidOptMap(data, 'quote')
+        && isValidOptMap(data, 'payment')
+        && data.timestamp is string && data.timestamp.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderCode', 'chatId', 'clientUid', 'customerName', 'customerPhone',
+          'deliveryAddress', 'amount', 'paymentStatus', 'stage', 'currentSector',
+          'currentResponsible', 'hasSeparated', 'hasConferred', 'pendencyChecked',
+          'requiresHumanIntervention', 'humanInterventionResolved', 'paymentReleased',
+          'timeline', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderCode', 'chatId', 'clientUid', 'customerName', 'customerPhone',
+          'deliveryAddress', 'quoteNumber', 'amount', 'paymentMethod', 'paymentStatus',
+          'stage', 'currentSector', 'currentResponsible', 'hasSeparated', 'hasConferred',
+          'pendencyChecked', 'requiresHumanIntervention', 'humanInterventionResolved',
+          'paymentReleased', 'pendingReason', 'trackingCode', 'deliveryNearbyAt',
+          'items', 'timeline', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.orderCode)
+        && isValidId(data.chatId)
+        && isValidId(data.clientUid)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 32
+        && data.deliveryAddress is string && data.deliveryAddress.size() <= 260
+        && isValidOptString(data, 'quoteNumber', 40)
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && (!('paymentMethod' in data) || data.paymentMethod in ['pix', 'credito', 'dinheiro', 'faturado'])
+        && data.paymentStatus in ['pendente', 'aguardando', 'pago']
+        && data.stage in ['fechar_pedido', 'separar', 'conferencia', 'pendencias', 'pagamento', 'despacho', 'rota', 'entregue', 'cancelado']
+        && data.currentSector is string && data.currentSector.size() <= 80
+        && data.currentResponsible is string && data.currentResponsible.size() <= 120
+        && data.hasSeparated is bool
+        && data.hasConferred is bool
+        && data.pendencyChecked is bool
+        && data.requiresHumanIntervention is bool
+        && data.humanInterventionResolved is bool
+        && data.paymentReleased is bool
+        && isValidOptString(data, 'pendingReason', 300)
+        && isValidOptString(data, 'trackingCode', 80)
+        && isValidOptString(data, 'deliveryNearbyAt', 40)
+        && (!('items' in data) || (
+          data.items is list
+          && data.items.size() <= 50
+          && (data.items.size() == 0 || data.items[0] is map)
+        ))
+        && data.timeline is list && data.timeline.size() <= 50
+        && (data.timeline.size() == 0 || data.timeline[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'category', 'severity', 'actorUid', 'actorName',
+          'action', 'target', 'details', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'category', 'severity', 'actorUid', 'actorName',
+          'action', 'target', 'details', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.category in ['auth', 'atendente', 'cliente', 'atendimento', 'pedido', 'reclamacao']
+        && data.severity in ['info', 'warning', 'critical']
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && data.target is string && data.target.size() <= 160
+        && data.details is string && data.details.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Connection check sentinel
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // 5. Users (PII isolated to Owner, Active Attendant, or Admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isStaff());
+      allow list: if isStaff();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == 'client'
+            && incoming().active == true
+            && (!('billedOrdersEnabled' in incoming()) || incoming().billedOrdersEnabled == false)
+            && !('adminNotes' in incoming())
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'role', 'active', 'branch', 'accountType',
+              'phone', 'document', 'documentType', 'city', 'address',
+              'companyName', 'billedOrdersEnabled', 'origin', 'photoURL',
+              'adminNotes', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && existing().active == true
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'phone', 'document', 'documentType', 'accountType',
+              'city', 'address', 'companyName', 'branch', 'photoURL', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+
+      // Subcollection: Client saved garage vehicles (Master Gate on parent user)
+      match /vehicles/{vehicleId} {
+        function parentUserExists() {
+          return exists(/databases/$(database)/documents/users/$(userId));
+        }
+
+        function parentUserActive() {
+          return get(/databases/$(database)/documents/users/$(userId)).data.active == true;
+        }
+
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && (isOwner(userId) || isStaff());
+
+        allow list: if isSignedIn() && (isOwner(userId) || isStaff());
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && isValidVehicle(incoming())
+          && incoming().ownerUid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists()
+          && (isStaff() || (isOwner(userId) && parentUserActive()));
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && isValidVehicle(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'plate', 'brand', 'model', 'year', 'engine', 'notes',
+            'hasAirConditioning', 'steering', 'transmission', 'hasAbs',
+            'doors', 'updatedAt'
+          ])
+          && (isStaff() || (isOwner(userId) && parentUserActive()));
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && parentUserExists()
+          && (isStaff() || (isOwner(userId) && parentUserActive()));
+      }
+    }
+
+    // 6. Chats & Messages
+    match /chats/{chatId} {
+      allow get: if isSignedIn()
+        && isValidId(chatId)
+        && (existing().clientUid == request.auth.uid || isStaff());
+
+      allow list: if isSignedIn()
+        && (resource.data.clientUid == request.auth.uid || isStaff());
+
+      allow create: if isSignedIn()
+        && isValidId(chatId)
+        && isValidChat(incoming())
+        && incoming().id == chatId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().clientUid))
+        && (
+          isStaff()
+          || (
+            incoming().clientUid == request.auth.uid
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+            && !('complaintAdminNote' in incoming())
+            && !('complaintUpdatedBy' in incoming())
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(chatId)
+        && isValidChat(incoming())
+        && incoming().id == existing().id
+        && incoming().clientUid == existing().clientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'branch', 'category', 'status', 'botStage', 'customerName',
+              'customerPhone', 'customerDocument', 'companyName', 'billedOrdersEnabled',
+              'vehicleId', 'vehicleLabel', 'orderCode', 'assignedAttendantUid',
+              'assignedAttendantName', 'priority', 'unreadForAttendant', 'unreadForClient',
+              'lastMessagePreview', 'waitingClientSince', 'isLocked', 'resolutionReason',
+              'closedAt', 'complaintStatus', 'complaintAdminNote', 'complaintUpdatedBy',
+              'updatedAt'
+            ])
+          )
+          || (
+            isActiveAttendant()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'branch', 'category', 'status', 'botStage', 'customerName',
+              'customerPhone', 'customerDocument', 'companyName', 'billedOrdersEnabled',
+              'vehicleId', 'vehicleLabel', 'orderCode', 'assignedAttendantUid',
+              'assignedAttendantName', 'priority', 'unreadForAttendant', 'unreadForClient',
+              'lastMessagePreview', 'waitingClientSince', 'isLocked', 'resolutionReason',
+              'closedAt', 'complaintStatus', 'updatedAt'
+            ])
+          )
+          || (
+            existing().clientUid == request.auth.uid
+            && existing().isLocked != true
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'branch', 'category', 'status', 'botStage', 'customerName',
+              'customerPhone', 'customerDocument', 'companyName', 'vehicleId',
+              'vehicleLabel', 'orderCode', 'priority', 'unreadForAttendant',
+              'unreadForClient', 'lastMessagePreview', 'complaintStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(chatId) && isStaff();
+
+      // Subcollection: Chat messages (Master Gate on parent chat + visibility isolation)
+      match /messages/{messageId} {
+        function parentChatExists() {
+          return exists(/databases/$(database)/documents/chats/$(chatId));
+        }
+
+        function parentChat() {
+          return get(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
+
+        function isParentClient() {
+          return parentChatExists() && parentChat().clientUid == request.auth.uid;
+        }
+
+        allow get: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && parentChatExists()
+          && (
+            isStaff()
+            || (parentChat().clientUid == request.auth.uid && existing().visibility == 'all')
+          );
+
+        allow list: if isSignedIn()
+          && parentChatExists()
+          && (
+            isStaff()
+            || (parentChat().clientUid == request.auth.uid && resource.data.visibility == 'all')
+          );
+
+        allow create: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().id == messageId
+          && incoming().chatId == chatId
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && parentChatExists()
+          && (
+            isStaff()
+            || (
+              parentChat().clientUid == request.auth.uid
+              && incoming().author in ['client', 'bot', 'system']
+              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+            )
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().chatId == existing().chatId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && parentChatExists()
+          && (
+            (
+              isStaff()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'text', 'quote', 'payment', 'orderCardCode', 'quickReplies', 'visibility'
+              ])
+            )
+            || (
+              isParentClient()
+              && existing().visibility == 'all'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['quote', 'payment', 'orderCardCode'])
+            )
+          );
+
+        allow delete: if isAdmin() && isValidId(chatId) && isValidId(messageId);
+      }
+    }
+
+    // 7. Orders (Terminal State Locking + Ownership/Staff Isolation)
+    match /orders/{orderCode} {
+      allow get: if isSignedIn()
+        && isValidId(orderCode)
+        && (existing().clientUid == request.auth.uid || isStaff());
+
+      allow list: if isSignedIn()
+        && (resource.data.clientUid == request.auth.uid || isStaff());
+
+      allow create: if isSignedIn()
+        && isValidId(orderCode)
+        && isValidOrder(incoming())
+        && incoming().orderCode == orderCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/chats/$(incoming().chatId))
+        && (
+          isStaff()
+          || (
+            incoming().clientUid == request.auth.uid
+            && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.clientUid == request.auth.uid
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(orderCode)
+        && isValidOrder(incoming())
+        && incoming().orderCode == existing().orderCode
+        && incoming().chatId == existing().chatId
+        && incoming().clientUid == existing().clientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerName', 'customerPhone', 'deliveryAddress', 'quoteNumber',
+              'amount', 'paymentMethod', 'paymentStatus', 'stage', 'currentSector',
+              'currentResponsible', 'hasSeparated', 'hasConferred', 'pendencyChecked',
+              'requiresHumanIntervention', 'humanInterventionResolved', 'paymentReleased',
+              'pendingReason', 'trackingCode', 'deliveryNearbyAt', 'items', 'timeline',
+              'updatedAt'
+            ])
+          )
+          || (
+            isActiveAttendant()
+            && existing().stage != 'entregue'
+            && existing().stage != 'cancelado'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryAddress', 'paymentMethod', 'paymentStatus', 'stage',
+              'currentSector', 'currentResponsible', 'hasSeparated', 'hasConferred',
+              'pendencyChecked', 'requiresHumanIntervention', 'humanInterventionResolved',
+              'paymentReleased', 'pendingReason', 'trackingCode', 'deliveryNearbyAt',
+              'items', 'timeline', 'updatedAt'
+            ])
+          )
+          || (
+            existing().clientUid == request.auth.uid
+            && existing().stage != 'entregue'
+            && existing().stage != 'cancelado'
+            && incoming().amount == existing().amount
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'paymentMethod', 'paymentStatus', 'stage', 'currentSector', 'timeline', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(orderCode);
+    }
+
+    // 8. Immutable Audit Logs (Admin Read-Only, Authenticated Append-Only)
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

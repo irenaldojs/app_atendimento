@@ -43,14 +43,19 @@ import {
   patchChatMessage,
   reopenClosedChat,
   sendTypingStatus,
+  subscribeChatDoc,
+  subscribeChatMessages,
 } from '../services/chatsApi';
 import {
   createOrder,
   findOrderCardMessageId,
   fetchOrders,
   STAGE_LABEL_MAP,
+  subscribeOrders,
   transitionOrder,
 } from '../services/ordersApi';
+import type { FirebaseUserProfile } from '../services/firebaseAuthService';
+import { uploadChatPhotoToFirebase } from '../services/firebaseMediaService';
 import {
   BRANCHES,
   formatPhoneDisplay,
@@ -70,8 +75,6 @@ import {
   UserSession,
   Vehicle,
 } from '../types/chat';
-import { compressImageToMax1MB } from '../services/imageOptimization';
-import { MAX_IMAGE_BYTES } from '../shared/mediaLimits';
 import {
   formatVehicleFeatures,
   formatVehicleLabel,
@@ -87,10 +90,11 @@ import { VehicleForm } from './VehicleForm';
 interface ClientChatScreenProps {
   session: UserSession | null;
   entryOrigin: EntryOrigin;
-  onStartSession: (session: UserSession, token?: string) => void;
+  onStartSession: (session: UserSession) => void;
+  onAuthenticatedProfile: (profile: FirebaseUserProfile) => void;
   onLogout: () => void;
   onOpenAttendant: () => void;
-  onSimulateOriginLink: (origin: EntryOrigin) => void;
+  onOpenAdmin: () => void;
 }
 
 function formatBRL(value: number): string {
@@ -159,9 +163,10 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
   session,
   entryOrigin,
   onStartSession,
+  onAuthenticatedProfile,
   onLogout,
   onOpenAttendant,
-  onSimulateOriginLink,
+  onOpenAdmin,
 }) => {
   const [activeChat, setActiveChat] = useState<ChatConversation | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -231,9 +236,10 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     );
 
   const refreshFromServer = async () => {
+    if (!session?.uid) return;
     const [chatRes, fetchedOrders] = await Promise.all([
-      fetchChats(session?.uid),
-      fetchOrders(),
+      fetchChats(session.uid),
+      fetchOrders(session.uid),
     ]);
     setOrders(fetchedOrders);
     const currentId = activeChatIdRef.current;
@@ -241,17 +247,6 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
       const updated = chatRes.chats.find((c) => c.id === currentId);
       if (updated) {
         setActiveChat(updated);
-      }
-      const typingEntry = chatRes.typing[currentId];
-      const clientLabel = session
-        ? session.isAnonymous
-          ? formatPhoneDisplay(session.contact)
-          : session.name
-        : '';
-      if (typingEntry && typingEntry.authorName !== clientLabel) {
-        setRemoteTypingAuthor(typingEntry.authorName);
-      } else {
-        setRemoteTypingAuthor(null);
       }
     }
   };
@@ -274,7 +269,7 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
         const [{ chat }, fetchedVehicles, fetchedOrders] = await Promise.all([
           findOrCreateChat(session),
           fetchVehicles(session.uid),
-          fetchOrders(),
+          fetchOrders(session.uid),
         ]);
         if (cancelled) return;
 
@@ -328,44 +323,40 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [session]);
+  }, [session?.uid]);
 
-  // Poll server memory every 1.2s so Attendant messages, quotes, and sector updates appear live
+  // Real-time Firestore listener for client's own orders (zero polling overhead)
   useEffect(() => {
-    if (!session) return;
-    let cancelled = false;
+    if (!session?.uid) return;
+    return subscribeOrders(session.uid, (liveOrders) => {
+      setOrders(liveOrders);
+    });
+  }, [session?.uid]);
 
-    const pull = async () => {
-      const [chatRes, fetchedOrders] = await Promise.all([
-        fetchChats(session.uid),
-        fetchOrders(),
-      ]);
-      if (cancelled) return;
-      setOrders(fetchedOrders);
-      const currentId = activeChatIdRef.current;
-      if (currentId) {
-        const updated = chatRes.chats.find((c) => c.id === currentId);
-        if (updated) {
-          setActiveChat(updated);
-        }
-        const typingEntry = chatRes.typing[currentId];
-        const clientLabel = session.isAnonymous
-          ? formatPhoneDisplay(session.contact)
-          : session.name;
-        if (typingEntry && typingEntry.authorName !== clientLabel) {
-          setRemoteTypingAuthor(typingEntry.authorName);
-        } else {
-          setRemoteTypingAuthor(null);
-        }
-      }
-    };
+  // Real-time Firestore listeners for active chat metadata & client-visible messages
+  const activeChatId = activeChat?.id ?? null;
+  useEffect(() => {
+    if (!session?.uid || !activeChatId) return;
 
-    const intervalId = window.setInterval(pull, 1200);
+    const unsubDoc = subscribeChatDoc(activeChatId, (meta) => {
+      setActiveChat((prev) =>
+        prev && prev.id === meta.id
+          ? { ...meta, messages: prev.messages }
+          : prev
+      );
+    });
+
+    const unsubMsgs = subscribeChatMessages(activeChatId, false, (msgs) => {
+      setActiveChat((prev) =>
+        prev && prev.id === activeChatId ? { ...prev, messages: msgs } : prev
+      );
+    });
+
     return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
+      unsubDoc();
+      unsubMsgs();
     };
-  }, [session]);
+  }, [session?.uid, activeChatId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1142,36 +1133,20 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
     if (isImage) {
       setIsUploadingImage(true);
       try {
-        const optimized = await compressImageToMax1MB(file);
-        if (optimized.size === 0 || optimized.size > MAX_IMAGE_BYTES) {
-          throw new Error('image_too_large');
-        }
-        const optKB = Math.max(1, Math.round(optimized.size / 1024));
-        const res = await fetch(
-          `/api/chats/${encodeURIComponent(chatId)}/image`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'X-Mime-Type': optimized.type || 'image/webp',
-            },
-            body: optimized,
-          }
-        );
-        if (!res.ok) throw new Error('upload_failed');
-        const data = (await res.json()) as { url: string };
+        const uploaded = await uploadChatPhotoToFirebase(chatId, file);
+        const optKB = Math.max(1, Math.round(uploaded.sizeBytes / 1024));
         void sendMessage(
           text,
-          `${file.name.replace(/\.[^.]+$/, '')}.${optimized.type.includes('webp') ? 'webp' : 'jpg'} (${optKB} KB)`,
+          `${file.name.replace(/\.[^.]+$/, '')}.jpg (${optKB} KB)`,
           undefined,
           undefined,
-          data.url
+          uploaded.imageUrl
         );
         return;
       } catch (error) {
         setMediaNotice(
-          error instanceof Error && error.message === 'upload_failed'
-            ? 'Não foi possível enviar a foto. Verifique a conexão e tente novamente.'
+          error instanceof Error
+            ? error.message
             : 'Não foi possível preparar a foto. Tente uma foto em JPG ou PNG.'
         );
       } finally {
@@ -1766,6 +1741,16 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
 
               <button
                 type="button"
+                onClick={() => setShowLoginModal(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg transition-colors min-h-[40px] shrink-0 cursor-pointer"
+                title="Atualizar dados cadastrais (CPF/CNPJ e endereço)"
+              >
+                <PencilLine className="w-3.5 h-3.5" />
+                <span>{session?.document ? 'Cadastro' : 'Completar cadastro'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowGarageDrawer(true)}
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg transition-colors min-h-[40px] shrink-0 cursor-pointer"
               >
@@ -1811,11 +1796,9 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
           <ClientLoginScreen
             entryOrigin={entryOrigin}
             originMessage={ORIGIN_MESSAGE[entryOrigin]}
-            onAuthenticated={(loggedSession, token) =>
-              onStartSession(loggedSession, token)
-            }
+            onAuthenticated={onAuthenticatedProfile}
             onGoToAttendant={onOpenAttendant}
-            onSimulateOriginLink={onSimulateOriginLink}
+            onGoToAdmin={onOpenAdmin}
           />
         ) : !activeChat ? (
           <div className="w-full max-w-md mx-auto p-6 text-center text-sm text-slate-600">
@@ -2417,8 +2400,8 @@ export const ClientChatScreen: React.FC<ClientChatScreenProps> = ({
           initialSession={session}
           entryOrigin={entryOrigin}
           onClose={() => setShowLoginModal(false)}
-          onConfirmLogin={(loggedSession, token) => {
-            onStartSession(loggedSession, token);
+          onConfirmLogin={(loggedSession) => {
+            onStartSession(loggedSession);
             setShowLoginModal(false);
           }}
         />

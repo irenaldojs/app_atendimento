@@ -1,42 +1,48 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { AdminDashboard } from './components/AdminDashboard';
+import { AdminLoginScreen } from './components/AdminLoginScreen';
 import { AttendantDashboard } from './components/AttendantDashboard';
 import { AttendantLoginScreen } from './components/AttendantLoginScreen';
 import { ClientChatScreen } from './components/ClientChatScreen';
-import { logoutAuthSession } from './services/authApi';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { auth } from './firebase';
 import {
-  BRANCHES,
-  clearSession,
-  formatPhoneDisplay,
-  generateUidFromPhone,
-  loadSession,
-  normalizePhone,
-  saveSession,
-} from './services/storage';
+  ensureClientProfileForAuthUser,
+  fetchUserProfile,
+  FirebaseUserProfile,
+  firebaseSignOut,
+  profileToUserSession,
+} from './services/firebaseAuthService';
 import type { EntryOrigin, UserSession } from './types/chat';
 
-type AppRoute = 'client' | 'attendant';
+type AppRoute = 'client' | 'attendant' | 'admin';
 
 function parseUrlEntry(): {
   route: AppRoute;
   origin: EntryOrigin;
-  whatsappPhone?: string;
-  whatsappName?: string;
-  whatsappCity?: string;
 } {
   const params = new URLSearchParams(window.location.search);
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   const hash = window.location.hash;
   const rawMode = (params.get('modo') || params.get('view') || '').toLowerCase();
 
+  const isAdminRoute =
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/') ||
+    hash === '#/admin' ||
+    rawMode === 'admin';
+
   const isAttendantRoute =
-    pathname === '/atendimento' ||
-    pathname.startsWith('/atendimento/') ||
-    pathname === '/atendente' ||
-    pathname.startsWith('/atendente/') ||
-    hash === '#/atendimento' ||
-    hash === '#/atendente' ||
-    rawMode === 'atendimento' ||
-    rawMode === 'atendente';
+    !isAdminRoute &&
+    (pathname === '/atendimento' ||
+      pathname.startsWith('/atendimento/') ||
+      pathname === '/atendente' ||
+      pathname.startsWith('/atendente/') ||
+      hash === '#/atendimento' ||
+      hash === '#/atendente' ||
+      rawMode === 'atendimento' ||
+      rawMode === 'atendente');
 
   const rawOrigin = (
     params.get('origem') ||
@@ -53,60 +59,69 @@ function parseUrlEntry(): {
       ? 'facebook'
       : 'direto';
 
-  const rawPhone =
-    params.get('tel') || params.get('phone') || params.get('whatsapp') || '';
-  const digits = normalizePhone(rawPhone);
-
   return {
-    route: isAttendantRoute ? 'attendant' : 'client',
+    route: isAdminRoute ? 'admin' : isAttendantRoute ? 'attendant' : 'client',
     origin,
-    whatsappPhone:
-      !isAttendantRoute && origin === 'whatsapp' && digits.length >= 10
-        ? formatPhoneDisplay(digits)
-        : undefined,
-    whatsappName: params.get('nome') || params.get('name') || undefined,
-    whatsappCity: params.get('cidade') || params.get('city') || undefined,
   };
 }
 
-export default function App() {
+function AppShell() {
   const initialUrl = parseUrlEntry();
 
   const [route, setRoute] = useState<AppRoute>(initialUrl.route);
-  const [entryOrigin, setEntryOrigin] = useState<EntryOrigin>(initialUrl.origin);
+  const [entryOrigin] = useState<EntryOrigin>(initialUrl.origin);
 
-  // Corporate attendant session is kept strictly in React memory (never localStorage/sessionStorage)
-  const [attendantSession, setAttendantSession] = useState<UserSession | null>(
+  const [authReady, setAuthReady] = useState(false);
+  const [userProfile, setUserProfile] = useState<FirebaseUserProfile | null>(
     null
   );
-  const [attendantToken, setAttendantToken] = useState<string | null>(null);
 
-  // Client session (B2B / CPF)
-  const [clientToken, setClientToken] = useState<string | null>(null);
-  const [clientSession, setClientSession] = useState<UserSession | null>(() => {
-    if (initialUrl.whatsappPhone) {
-      const uid = generateUidFromPhone(initialUrl.whatsappPhone);
-      const waSession: UserSession = {
-        id: uid,
-        uid,
-        name: initialUrl.whatsappName || initialUrl.whatsappPhone,
-        contact: initialUrl.whatsappPhone,
-        city: initialUrl.whatsappCity,
-        profileType: initialUrl.whatsappName ? 'b2c' : 'anon',
-        isAnonymous: !initialUrl.whatsappName,
-        origin: 'whatsapp',
-        branch: BRANCHES[0],
-        loggedInAt: new Date().toISOString(),
-      };
-      saveSession(waSession);
-      return waSession;
-    }
-    return loadSession();
-  });
-
-  // Normalize canonical URLs: /atendimento for attendants, / for clients
+  // Firebase Auth listener & readiness gate
   useEffect(() => {
-    if (route === 'attendant') {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+
+      if (!fbUser) {
+        setUserProfile(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        let profile = await fetchUserProfile(fbUser.uid);
+        if (!profile) {
+          profile = await ensureClientProfileForAuthUser(fbUser, entryOrigin);
+        }
+        if (!active) return;
+
+        if (!profile.active) {
+          await firebaseSignOut();
+          setUserProfile(null);
+        } else {
+          setUserProfile(profile);
+        }
+      } catch (err) {
+        console.warn('Auth profile sync failed:', err);
+        if (active) setUserProfile(null);
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [entryOrigin]);
+
+  // Normalize canonical URLs: /admin, /atendimento, /
+  useEffect(() => {
+    if (route === 'admin') {
+      if (window.location.pathname !== '/admin' || window.location.hash) {
+        window.history.replaceState(null, '', '/admin');
+      }
+    } else if (route === 'attendant') {
       if (window.location.pathname !== '/atendimento' || window.location.hash) {
         window.history.replaceState(null, '', '/atendimento');
       }
@@ -114,7 +129,8 @@ export default function App() {
       window.location.pathname !== '/' ||
       window.location.hash === '#/cliente' ||
       window.location.hash === '#/atendente' ||
-      window.location.hash === '#/atendimento'
+      window.location.hash === '#/atendimento' ||
+      window.location.hash === '#/admin'
     ) {
       const search = window.location.search || '';
       window.history.replaceState(null, '', `/${search}`);
@@ -135,6 +151,13 @@ export default function App() {
     };
   }, []);
 
+  const navigateToAdmin = () => {
+    if (window.location.pathname !== '/admin') {
+      window.history.pushState(null, '', '/admin');
+    }
+    setRoute('admin');
+  };
+
   const navigateToAttendimento = () => {
     if (window.location.pathname !== '/atendimento') {
       window.history.pushState(null, '', '/atendimento');
@@ -149,101 +172,121 @@ export default function App() {
     setRoute('client');
   };
 
-  const handleClientStartSession = (newSession: UserSession, token?: string) => {
-    if (newSession.profileType === 'attendant') {
-      navigateToAttendimento();
-      return;
-    }
-    saveSession(newSession);
-    setClientSession(newSession);
-    if (token) setClientToken(token);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState(null, '', '/');
-    }
-    setRoute('client');
+  const handleProfileAuthenticated = (profile: FirebaseUserProfile) => {
+    setUserProfile(profile);
   };
 
-  const handleClientLogout = () => {
-    void logoutAuthSession(clientToken);
-    setClientToken(null);
-    clearSession();
-    setClientSession(null);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState(null, '', '/');
-    }
-    setRoute('client');
+  const handleClientSessionUpdated = (updated: UserSession) => {
+    setUserProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            name: updated.name,
+            phone: updated.contact,
+            document: updated.document,
+            documentType: updated.documentType,
+            accountType: updated.profileType === 'b2b' ? 'b2b' : 'b2c',
+            city: updated.city,
+            address: updated.address,
+            companyName: updated.companyName,
+            branch: updated.branch,
+          }
+        : prev
+    );
   };
 
-  const handleAttendantAuthenticated = (user: UserSession, token: string) => {
-    setAttendantSession(user);
-    setAttendantToken(token);
-    if (window.location.pathname !== '/atendimento') {
-      window.history.replaceState(null, '', '/atendimento');
-    }
-    setRoute('attendant');
+  const handleLogout = () => {
+    void firebaseSignOut().finally(() => {
+      setUserProfile(null);
+    });
   };
 
-  const handleAttendantLogout = () => {
-    void logoutAuthSession(attendantToken);
-    setAttendantToken(null);
-    setAttendantSession(null);
-    if (window.location.pathname !== '/atendimento') {
-      window.history.replaceState(null, '', '/atendimento');
-    }
-    setRoute('attendant');
-  };
+  if (!authReady) {
+    return (
+      <div className="min-h-dvh bg-[#0B1120] text-slate-200 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-8 h-8 rounded-full border-2 border-amber-400 border-t-transparent animate-spin" />
+          <p className="text-xs font-medium text-slate-400">
+            Conectando ao RotaPeças...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
-  const handleSimulateOriginLink = (origin: EntryOrigin) => {
-    setEntryOrigin(origin);
-    if (origin === 'whatsapp') {
-      const phone = '(11) 98765-4321';
-      const uid = generateUidFromPhone(phone);
-      const waSession: UserSession = {
-        id: uid,
-        uid,
-        name: phone,
-        contact: phone,
-        profileType: 'anon',
-        isAnonymous: true,
-        origin: 'whatsapp',
-        branch: BRANCHES[0],
-        loggedInAt: new Date().toISOString(),
-      };
-      saveSession(waSession);
-      setClientSession(waSession);
-    } else {
-      clearSession();
-      setClientSession(null);
+  if (route === 'admin') {
+    if (!userProfile || userProfile.role !== 'admin' || !userProfile.active) {
+      return (
+        <AdminLoginScreen
+          onAuthenticated={(profile) => {
+            handleProfileAuthenticated(profile);
+            navigateToAdmin();
+          }}
+          onGoToClient={navigateToClient}
+          onGoToAttendant={navigateToAttendimento}
+        />
+      );
     }
-  };
+
+    return (
+      <AdminDashboard
+        adminProfile={userProfile}
+        onGoToAttendant={navigateToAttendimento}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   if (route === 'attendant') {
-    if (!attendantSession || !attendantToken) {
+    const canAccessAttendant =
+      userProfile &&
+      userProfile.active &&
+      (userProfile.role === 'attendant' || userProfile.role === 'admin');
+
+    if (!canAccessAttendant) {
       return (
         <AttendantLoginScreen
-          onAuthenticated={handleAttendantAuthenticated}
+          onAuthenticated={(profile) => {
+            handleProfileAuthenticated(profile);
+            navigateToAttendimento();
+          }}
           onGoToClient={navigateToClient}
+          onGoToAdmin={navigateToAdmin}
         />
       );
     }
 
     return (
       <AttendantDashboard
-        attendantSession={attendantSession}
+        attendantSession={profileToUserSession(userProfile)}
         onBackToClient={navigateToClient}
-        onLogout={handleAttendantLogout}
+        onGoToAdmin={
+          userProfile.role === 'admin' ? navigateToAdmin : undefined
+        }
+        onLogout={handleLogout}
       />
     );
   }
+
+  const clientSession = userProfile ? profileToUserSession(userProfile) : null;
 
   return (
     <ClientChatScreen
       session={clientSession}
       entryOrigin={entryOrigin}
-      onStartSession={handleClientStartSession}
-      onLogout={handleClientLogout}
+      onStartSession={handleClientSessionUpdated}
+      onAuthenticatedProfile={handleProfileAuthenticated}
+      onLogout={handleLogout}
       onOpenAttendant={navigateToAttendimento}
-      onSimulateOriginLink={handleSimulateOriginLink}
+      onOpenAdmin={navigateToAdmin}
     />
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
   );
 }

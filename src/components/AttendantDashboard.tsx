@@ -23,6 +23,7 @@ import {
   Play,
   Search,
   Send,
+  ShieldCheck,
   ShoppingBag,
   Sun,
   TimerOff,
@@ -45,6 +46,8 @@ import {
   resetAllServerData,
   resolveChatWithReason,
   sendTypingStatus,
+  subscribeChatMessages,
+  subscribeStaffChats,
   TypingMap,
 } from '../services/chatsApi';
 import {
@@ -61,11 +64,11 @@ import {
   createOrder,
   fetchOrders,
   STAGE_LABEL_MAP,
+  subscribeOrders,
   transitionOrder,
 } from '../services/ordersApi';
-import { compressImageToMax1MB } from '../services/imageOptimization';
+import { uploadChatPhotoToFirebase } from '../services/firebaseMediaService';
 import { BRANCHES } from '../services/storage';
-import { MAX_IMAGE_BYTES } from '../shared/mediaLimits';
 import {
   ChatCategory,
   ChatConversation,
@@ -86,6 +89,7 @@ import { QuoteCard } from './QuoteCard';
 interface AttendantDashboardProps {
   attendantSession?: UserSession;
   onBackToClient: () => void;
+  onGoToAdmin?: () => void;
   onLogout: () => void;
 }
 
@@ -256,6 +260,7 @@ function formatDayLabel(iso: string): string {
 export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
   attendantSession,
   onBackToClient,
+  onGoToAdmin,
   onLogout,
 }) => {
   const ATTENDANT_SESSION = attendantSession ?? DEFAULT_ATTENDANT_SESSION;
@@ -336,44 +341,56 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
     }
   };
 
+  // Real-time Firestore subscriptions for staff chats & orders (no aggressive polling)
   useEffect(() => {
-    let cancelled = false;
-
-    const pull = async () => {
-      const [{ chats: serverChats, typing }, serverOrders] = await Promise.all([
-        fetchChats(),
-        fetchOrders(),
-      ]);
-      if (cancelled) return;
-      setOrders(serverOrders);
-      setTypingMap(typing);
-
+    const unsubChats = subscribeStaffChats((serverChats) => {
       const currentActiveId = activeChatIdRef.current;
       const activeInServer = serverChats.find((c) => c.id === currentActiveId);
       if (activeInServer && activeInServer.unreadCount > 0) {
         patchChat(activeInServer.id, { unreadCount: 0 }).catch(() => {});
       }
 
-      const normalizedChats =
-        activeInServer && activeInServer.unreadCount > 0
-          ? serverChats.map((c) =>
-              c.id === activeInServer.id ? { ...c, unreadCount: 0 } : c
-            )
-          : serverChats;
+      setChats((prevChats) => {
+        const prevMessagesById = new Map(
+          prevChats.map((c) => [c.id, c.messages])
+        );
+        return serverChats.map((c) => ({
+          ...c,
+          unreadCount:
+            c.id === currentActiveId && c.unreadCount > 0 ? 0 : c.unreadCount,
+          messages: prevMessagesById.get(c.id) ?? c.messages,
+        }));
+      });
 
-      setChats(normalizedChats);
-      if (!currentActiveId || !normalizedChats.some((c) => c.id === currentActiveId)) {
-        setActiveChatId(normalizedChats[0]?.id ?? '');
+      if (
+        !currentActiveId ||
+        !serverChats.some((c) => c.id === currentActiveId)
+      ) {
+        setActiveChatId(serverChats[0]?.id ?? '');
       }
-    };
+    });
 
-    pull();
-    const intervalId = window.setInterval(pull, 1200);
+    const unsubOrders = subscribeOrders(null, (serverOrders) => {
+      setOrders(serverOrders);
+    });
+
     return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
+      unsubChats();
+      unsubOrders();
     };
   }, []);
+
+  // Real-time Firestore subscription for the active chat's messages (including internal notes)
+  useEffect(() => {
+    if (!activeChatId) return;
+    return subscribeChatMessages(activeChatId, true, (msgs) => {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === activeChatId ? { ...c, messages: msgs } : c
+        )
+      );
+    });
+  }, [activeChatId]);
 
   const activeChat = useMemo(
     () => chats.find((c) => c.id === activeChatId) ?? null,
@@ -818,27 +835,13 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
       try {
         for (let i = 0; i < imagesToSend.length; i++) {
           const item = imagesToSend[i];
-          const optimized = await compressImageToMax1MB(item.file);
-          if (optimized.size === 0 || optimized.size > MAX_IMAGE_BYTES) {
-            throw new Error('image_too_large');
-          }
-          const optKB = Math.max(1, Math.round(optimized.size / 1024));
-          const uploadRes = await fetch(
-            `/api/chats/${encodeURIComponent(targetChatId)}/image`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/octet-stream',
-                'X-Mime-Type': optimized.type || 'image/webp',
-              },
-              body: optimized,
-            }
+          const uploaded = await uploadChatPhotoToFirebase(
+            targetChatId,
+            item.file
           );
-          if (!uploadRes.ok) throw new Error('upload_failed');
-          const data = (await uploadRes.json()) as { url: string };
+          const optKB = Math.max(1, Math.round(uploaded.sizeBytes / 1024));
 
           const now = new Date().toISOString();
-          const ext = optimized.type.includes('webp') ? 'webp' : 'jpg';
           const baseName = item.name.replace(/\.[^.]+$/, '') || 'foto-colada';
           const msg: ChatMessage = {
             id: `msg-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -846,8 +849,8 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
             author: 'attendant',
             authorName: ATTENDANT_SESSION.name,
             text: i === 0 && text ? text : 'Foto enviada.',
-            attachmentLabel: `${baseName}.${ext} (${optKB} KB)`,
-            imageUrl: data.url,
+            attachmentLabel: `${baseName}.jpg (${optKB} KB)`,
+            imageUrl: uploaded.imageUrl,
             timestamp: now,
           };
 
@@ -1273,6 +1276,17 @@ export const AttendantDashboard: React.FC<AttendantDashboardProps> = ({
               </>
             )}
           </button>
+
+          {onGoToAdmin && (
+            <button
+              type="button"
+              onClick={onGoToAdmin}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800/90 hover:bg-slate-700 border border-slate-600 text-amber-300 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span className="hidden sm:inline">/admin</span>
+            </button>
+          )}
 
           <button
             type="button"
